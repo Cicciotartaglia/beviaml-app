@@ -59,7 +59,7 @@ export default function HomePage() {
   const [bac, setBac] = useState(0)
   const [soberText, setSoberText] = useState('')
   const [currentPhrase, setCurrentPhrase] = useState('')
-  const [currentCategory, setCurrentCategory] = useState('')
+  const [currentPhraseKey, setCurrentPhraseKey] = useState('')
 
   // ============================================================================
   // STATO INTERAZIONE 1-TAP & SHEET BEVUTA PASSATA
@@ -67,9 +67,8 @@ export default function HomePage() {
 
   const [selectedCategory, setSelectedCategory] = useState('all') // 'all' | 'beer' | 'cocktail' | 'shot'
   const [isSaving, setIsSaving] = useState(false)
-  const [toastInfo, setToastInfo] = useState(null) // { logId, name, emoji }
+  const [toastInfo, setToastInfo] = useState(null)
 
-  // Bottom sheet per bevute pregresse
   const [pastSheetOpen, setPastSheetOpen] = useState(false)
   const [pastHoursAgo, setPastHoursAgo] = useState(1)
 
@@ -203,7 +202,6 @@ export default function HomePage() {
     return () => clearInterval(interval)
   }, [user, logs, drinks, phrases])
 
-  // Auto-chiusura toast dopo 5 secondi
   useEffect(() => {
     if (!toastInfo) return
     const timer = setTimeout(() => setToastInfo(null), 5000)
@@ -211,7 +209,7 @@ export default function HomePage() {
   }, [toastInfo])
 
   // ============================================================================
-  // CALCOLO BAC E GIORNATA 08:00 -> 08:00
+  // CALCOLO BAC, GIORNATA 08:00 -> 08:00 E CATEGORIA FRASE
   // ============================================================================
 
   function getAlcoholDayStart(referenceDate = new Date()) {
@@ -234,14 +232,6 @@ export default function HomePage() {
     return Number(drink.volume_ml) * (Number(drink.perc_alc) / 100) * 0.789
   }
 
-  function getBacCategory(bacValue) {
-    if (bacValue < 0.05) return 'sober'
-    if (bacValue < 0.5) return 'tipsy'
-    if (bacValue < 1.0) return 'drunk'
-    if (bacValue < 1.5) return 'wasted'
-    return 'legend'
-  }
-
   function formatSoberTime(bacValue) {
     if (bacValue <= 0.01) {
       return 'Completamente sobrio'
@@ -261,9 +251,45 @@ export default function HomePage() {
     return `Sobrio tra circa ${hours} h ${minutes} min`
   }
 
+  function resolvePhraseCategory(bacValue, todayLogsList, currentDrinks) {
+    let todayBeerMl = 0
+    let todayCocktailCount = 0
+
+    for (const log of todayLogsList) {
+      const drink = currentDrinks.find((d) => String(d.id) === String(log.drink_id))
+      if (!drink) continue
+
+      if (drink.category === 'beer') {
+        todayBeerMl += Number(drink.volume_ml) || 0
+      } else if (drink.category === 'cocktail') {
+        todayCocktailCount += 1
+      }
+    }
+
+    if (todayBeerMl >= 2500) {
+      return 'BIRRA'
+    }
+
+    if (todayCocktailCount > 4) {
+      return 'COCKTAIL'
+    }
+
+    if (bacValue < 0.5) return 'SOBRIO'
+    if (bacValue < 1.0) return 'MEDIO BAC'
+    if (bacValue < 1.5) return 'ALTO BAC'
+    return 'LEGGENDA'
+  }
+
   function recalculateBac(currentUser, currentLogs, currentDrinks, currentPhrases) {
     const now = Date.now()
     const dayStart = getAlcoholDayStart(new Date(now))
+    const nextDayStart = new Date(dayStart)
+    nextDayStart.setDate(nextDayStart.getDate() + 1)
+
+    const todayLogsList = currentLogs.filter((l) => {
+      const t = new Date(l.created_at).getTime()
+      return t >= dayStart.getTime() && t < nextDayStart.getTime()
+    })
 
     const recentLogs = currentLogs
       .filter((l) => new Date(l.created_at).getTime() >= dayStart.getTime() - 12 * 3600 * 1000)
@@ -302,10 +328,14 @@ export default function HomePage() {
     setBac(roundedBac)
     setSoberText(formatSoberTime(roundedBac))
 
-    const cat = getBacCategory(roundedBac)
-    if (cat !== currentCategory) {
-      setCurrentCategory(cat)
-      const matching = currentPhrases.filter((p) => p.category === cat)
+    const targetCategory = resolvePhraseCategory(roundedBac, todayLogsList, currentDrinks)
+    const stateKey = `${targetCategory}__${todayLogsList.length}`
+
+    if (stateKey !== currentPhraseKey) {
+      setCurrentPhraseKey(stateKey)
+      const matching = currentPhrases.filter(
+        (p) => String(p.category || '').trim().toUpperCase() === targetCategory
+      )
       if (matching.length > 0) {
         const randomPhrase = matching[Math.floor(Math.random() * matching.length)].text
         setCurrentPhrase(randomPhrase)
@@ -466,10 +496,10 @@ export default function HomePage() {
   }
 
   // ============================================================================
-  // ANNULLA BEVUTA
+  // ELIMINA / ANNULLA UNA BEVUTA DALLO STORICO
   // ============================================================================
 
-  async function handleUndoDrink(logId) {
+  async function handleDeleteLog(logId) {
     if (!logId || !user || !sessionTables || isSaving) return
 
     setIsSaving(true)
@@ -488,7 +518,10 @@ export default function HomePage() {
     const updatedLogs = await refreshLogsAndBac(user, drinks, phrases, sessionTables)
     await syncDailyPeak(user, updatedLogs, drinks, sessionTables)
 
-    setToastInfo(null)
+    if (toastInfo?.logId === logId) {
+      setToastInfo(null)
+    }
+
     setIsSaving(false)
   }
 
@@ -530,15 +563,10 @@ export default function HomePage() {
   // ============================================================================
 
   const dayStart = getAlcoholDayStart(new Date())
-  const todayLogs = logs.filter(
-    (l) => new Date(l.created_at).getTime() >= dayStart.getTime()
-  )
-  const lastTodayLog = todayLogs[0] || null
-  const lastTodayDrink = lastTodayLog
-    ? drinks.find((d) => String(d.id) === String(lastTodayLog.drink_id))
-    : null
+  const todayLogs = logs
+    .filter((l) => new Date(l.created_at).getTime() >= dayStart.getTime())
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
 
-  // Ordina mettendo prima i drink più bevuti dall'utente
   const usageCounts = {}
   for (const l of logs) {
     usageCounts[l.drink_id] = (usageCounts[l.drink_id] || 0) + 1
@@ -562,7 +590,7 @@ export default function HomePage() {
         minHeight: '100vh',
         backgroundColor: '#000000',
         color: '#FFFFFF',
-        padding: '18px 16px 96px',
+        padding: '18px 16px 104px',
         fontFamily: fontStack
       }}
     >
@@ -618,7 +646,7 @@ export default function HomePage() {
               <button
                 type="button"
                 disabled={isSaving}
-                onClick={() => handleUndoDrink(toastInfo.logId)}
+                onClick={() => handleDeleteLog(toastInfo.logId)}
                 style={{
                   flexShrink: 0,
                   backgroundColor: 'rgba(255, 69, 58, 0.16)',
@@ -677,7 +705,6 @@ export default function HomePage() {
             </h1>
           </div>
 
-          {/* PULSANTE MENU A TENDINA */}
           <div ref={menuRef} style={{ position: 'relative' }}>
             <button
               type="button"
@@ -851,7 +878,6 @@ export default function HomePage() {
             </button>
           </div>
 
-          {/* SEGMENTED / FILTER PILLS iOS */}
           <div
             style={{
               display: 'grid',
@@ -894,7 +920,6 @@ export default function HomePage() {
             })}
           </div>
 
-          {/* GRIGLIA PULSANTI 1-TAP */}
           <div
             style={{
               display: 'grid',
@@ -1000,68 +1025,158 @@ export default function HomePage() {
         />
 
         {/* ====================================================================
-            ULTIMA BEVUTA DI OGGI
+            STORICO PROPRIE BEVUTE DELLA GIORNATA (IN FONDO ALLA PAGINA)
         ==================================================================== */}
-        {lastTodayLog && (
-          <section
+        <section style={{ marginTop: '14px' }}>
+          <div
             style={{
-              backgroundColor: '#1C1C1E',
-              border: '1px solid rgba(255, 255, 255, 0.07)',
-              borderRadius: '16px',
-              padding: '12px 14px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: '10px',
-              marginTop: '4px'
+              marginBottom: '8px',
+              padding: '0 4px'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-              <span style={{ fontSize: '20px' }}>{lastTodayDrink?.emoji || '🍹'}</span>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: '12px', color: '#8E8E93', fontVariantNumeric: 'tabular-nums' }}>
-                  Ultima bevuta · {formatHourMinute(lastTodayLog.created_at)}
-                </div>
-                <div
-                  style={{
-                    fontSize: '14px',
-                    fontWeight: 600,
-                    color: '#FFFFFF',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis'
-                  }}
-                >
-                  {lastTodayDrink?.name || 'Bevuta'}
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => handleUndoDrink(lastTodayLog.id)}
+            <span
               style={{
-                flexShrink: 0,
-                backgroundColor: 'rgba(255, 69, 58, 0.14)',
-                color: '#FF453A',
-                border: 'none',
-                borderRadius: '10px',
-                padding: '7px 12px',
                 fontSize: '12px',
                 fontWeight: 600,
-                cursor: 'pointer',
-                fontFamily: fontStack
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                color: '#8E8E93'
               }}
             >
-              Annulla
-            </button>
-          </section>
-        )}
+              Storico di oggi
+            </span>
+
+            <span
+              style={{
+                fontSize: '12px',
+                fontWeight: 600,
+                color: '#8E8E93',
+                fontVariantNumeric: 'tabular-nums'
+              }}
+            >
+              {todayLogs.length}
+            </span>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: '#1C1C1E',
+              borderRadius: '18px',
+              border: '1px solid rgba(255, 255, 255, 0.07)',
+              overflow: 'hidden'
+            }}
+          >
+            {todayLogs.length === 0 ? (
+              <div
+                style={{
+                  padding: '22px 16px',
+                  textAlign: 'center',
+                  fontSize: '13px',
+                  color: '#8E8E93'
+                }}
+              >
+                Nessuna bevuta registrata nella giornata corrente.
+              </div>
+            ) : (
+              todayLogs.map((logItem, idx) => {
+                const drinkInfo = drinks.find(
+                  (d) => String(d.id) === String(logItem.drink_id)
+                )
+                const isLast = idx === todayLogs.length - 1
+                const grams = drinkInfo ? Math.round(gramsOfAlcohol(drinkInfo)) : null
+
+                return (
+                  <div
+                    key={logItem.id}
+                    style={{
+                      padding: '12px 14px',
+                      borderBottom: isLast
+                        ? 'none'
+                        : '1px solid rgba(255, 255, 255, 0.07)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '11px', minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: '36px',
+                          height: '36px',
+                          borderRadius: '10px',
+                          backgroundColor: '#2C2C2E',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '18px',
+                          flexShrink: 0
+                        }}
+                      >
+                        {drinkInfo?.emoji || '🍹'}
+                      </div>
+
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: '14px',
+                            fontWeight: 600,
+                            color: '#FFFFFF',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis'
+                          }}
+                        >
+                          {drinkInfo?.name || 'Bevuta'}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '12px',
+                            color: '#8E8E93',
+                            marginTop: '1px',
+                            fontVariantNumeric: 'tabular-nums'
+                          }}
+                        >
+                          {formatHourMinute(logItem.created_at)}
+                          {drinkInfo ? ` · ${drinkInfo.volume_ml} ml` : ''}
+                          {grams !== null ? ` · ${grams} g` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() => handleDeleteLog(logItem.id)}
+                      aria-label="Rimuovi bevuta"
+                      style={{
+                        flexShrink: 0,
+                        backgroundColor: 'rgba(255, 69, 58, 0.12)',
+                        color: '#FF453A',
+                        border: 'none',
+                        borderRadius: '9px',
+                        padding: '6px 10px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        cursor: isSaving ? 'not-allowed' : 'pointer',
+                        fontFamily: fontStack
+                      }}
+                    >
+                      Rimuovi
+                    </button>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </section>
       </div>
 
       {/* ======================================================================
-          BOTTOM SHEET iOS PER BEVUTA PASSATA (SOLO QUANDO RICHIESTO)
+          BOTTOM SHEET iOS PER BEVUTA PASSATA
       ====================================================================== */}
       {pastSheetOpen && (
         <div
@@ -1094,7 +1209,6 @@ export default function HomePage() {
               boxShadow: '0 -20px 50px rgba(0, 0, 0, 0.8)'
             }}
           >
-            {/* Maniglia iOS */}
             <div
               style={{
                 width: '36px',
@@ -1141,7 +1255,6 @@ export default function HomePage() {
               </button>
             </div>
 
-            {/* SELETTORE ORIZZONTALE ORE FA (1h .. 12h) */}
             <div
               style={{
                 display: 'flex',
@@ -1179,7 +1292,6 @@ export default function HomePage() {
               })}
             </div>
 
-            {/* LISTA BEVANDE SCROLLABILE */}
             <div
               style={{
                 overflowY: 'auto',
