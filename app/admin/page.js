@@ -4,1493 +4,777 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '../../lib/supabase'
 import { TABLES } from '../../lib/tableNames'
-import styles from '../styles/form.module.css'
 
-export default function Admin() {
+export default function AdminPage() {
     const router = useRouter()
 
-    // =========================================================================
-    // ACCESSO ADMIN
-    // =========================================================================
+    const [password, setPassword] = useState('')
+    const [unlocked, setUnlocked] = useState(false)
 
-    const [inputPassword, setInputPassword] = useState('')
-    const [isLogged, setIsLogged] = useState(false)
-    const [error, setError] = useState('')
+    // Configurazioni globali
+    const [safeMode, setSafeMode] = useState(false)
+    const [savingSafeMode, setSavingSafeMode] = useState(false)
 
-    // =========================================================================
-    // TAB
-    // =========================================================================
-
-    const [tab, setTab] = useState('drinks')
-
-    // =========================================================================
-    // DATI
-    // =========================================================================
-
-    const [drinks, setDrinks] = useState([])
-    const [phrases, setPhrases] = useState([])
-    const [vacanzaAttiva, setVacanzaAttiva] = useState(false)
-
-    // =========================================================================
-    // SESSIONI
-    // =========================================================================
-
+    // Sessioni
     const [vacations, setVacations] = useState([])
+    const [activeVacationSlug, setActiveVacationSlug] = useState('')
 
-    const [newVacation, setNewVacation] = useState({
-        title: '',
-        slug: '',
-        timezone: 'Europe/Rome',
-        startAt: '',
-        endAt: ''
-    })
+    // Form nuova sessione
+    const [title, setTitle] = useState('')
+    const [slug, setSlug] = useState('')
+    const [timezone, setTimezone] = useState('Europe/Rome')
+    const [startAt, setStartAt] = useState('')
+    const [endAt, setEndAt] = useState('')
 
-    const [sessionMessage, setSessionMessage] = useState('')
-    const [creatingSession, setCreatingSession] = useState(false)
+    // Feedback
+    const [loading, setLoading] = useState(false)
+    const [message, setMessage] = useState('')
 
-    // =========================================================================
-    // FORM NUOVO DRINK
-    // =========================================================================
+    const ADMIN_PASSWORD = process.env.NEXT_PUBLIC_ADMIN_PASSWORD
 
-    const [newDrink, setNewDrink] = useState({
-        name: '',
-        emoji: '',
-        volume_ml: '',
-        perc_alc: '',
-        category: 'beer',
-        is_active: true
-    })
+    // ==========================================================================
+    // CARICAMENTO STATO ATTUALE
+    // ==========================================================================
 
-    // =========================================================================
-    // FORM NUOVA FRASE
-    // =========================================================================
+    async function loadAdminData() {
+        const [{ data: cfgRows }, { data: vacData, error: vacError }] = await Promise.all([
+            supabase
+                .from(TABLES.appConfig)
+                .select('key, value, text_value')
+                .in('key', ['active_vacation_slug', 'safe_mode']),
+            supabase
+                .from('vacations')
+                .select('*')
+                .order('created_at', { ascending: false })
+        ])
 
-    const [newPhrase, setNewPhrase] = useState({
-        category: 'SOBRIO',
-        text: '',
-        is_active: true
-    })
+        const slugRow = cfgRows?.find((r) => r.key === 'active_vacation_slug')
+        const safeRow = cfgRows?.find((r) => r.key === 'safe_mode')
 
-    // =========================================================================
-    // PASSWORD ADMIN
-    // =========================================================================
+        setActiveVacationSlug(slugRow?.text_value || '')
+        setSafeMode(Boolean(safeRow?.value))
 
-    const ADMIN_PASSWORD = '1234'
-
-    function handleLogin() {
-        if (inputPassword === ADMIN_PASSWORD) {
-            setIsLogged(true)
-            setError('')
-        } else {
-            setError('Password errata')
-        }
-    }
-
-    // =========================================================================
-    // CARICAMENTO DRINK
-    // =========================================================================
-
-    async function loadDrinks() {
-        const { data } = await supabase
-            .from(TABLES.drinks)
-            .select('*')
-            .order('id', { ascending: true })
-
-        setDrinks(data || [])
-    }
-
-    // =========================================================================
-    // CARICAMENTO FRASI
-    // =========================================================================
-
-    async function loadPhrases() {
-        const { data } = await supabase
-            .from(TABLES.phrases)
-            .select('*')
-            .order('id', { ascending: true })
-
-        setPhrases(data || [])
-    }
-
-    // =========================================================================
-    // CARICAMENTO SESSIONI
-    // =========================================================================
-
-    async function loadVacations() {
-        const { data, error } = await supabase
-            .from('vacations')
-            .select('*')
-            .order('created_at', {
-                ascending: false
-            })
-
-        if (error) {
-            console.error(
-                'Errore caricamento sessioni:',
-                error
-            )
-
+        if (vacError) {
+            console.error('Errore caricamento vacations:', vacError)
+            setVacations([])
             return
         }
 
-        setVacations(data || [])
+        setVacations(vacData || [])
     }
-
-    // =========================================================================
-    // CARICAMENTO INIZIALE
-    // =========================================================================
 
     useEffect(() => {
-        if (!isLogged) return
+        if (!unlocked) return
+        loadAdminData()
+    }, [unlocked])
 
-        async function load() {
-            await loadDrinks()
-            await loadPhrases()
-            await loadVacations()
+    // ==========================================================================
+    // SBLOCCO ADMIN
+    // ==========================================================================
 
-            const { data: config } = await supabase
-                .from(TABLES.appConfig)
-                .select('*')
-                .eq('key', 'vacanza_attiva')
-                .single()
+    function handleUnlock(e) {
+        e.preventDefault()
 
-            setVacanzaAttiva(
-                config?.value || false
-            )
-        }
-
-        load()
-    }, [isLogged])
-
-    // =========================================================================
-    // DRINK - MODIFICA LOCALE
-    // =========================================================================
-
-    function updateDrinkField(id, field, value) {
-        setDrinks((prev) =>
-            prev.map((drink) =>
-                drink.id === id
-                    ? {
-                        ...drink,
-                        [field]: value
-                    }
-                    : drink
-            )
-        )
-    }
-
-    // =========================================================================
-    // DRINK - SALVA
-    // =========================================================================
-
-    async function saveDrink(drink) {
-        await supabase
-            .from(TABLES.drinks)
-            .update({
-                name: drink.name,
-                emoji: drink.emoji,
-                volume_ml: Number(drink.volume_ml),
-                perc_alc: Number(drink.perc_alc),
-                category: drink.category,
-                is_active: drink.is_active
-            })
-            .eq('id', drink.id)
-
-        loadDrinks()
-    }
-
-    // =========================================================================
-    // DRINK - ATTIVA / DISATTIVA
-    // =========================================================================
-
-    async function toggleDrink(drink) {
-        await supabase
-            .from(TABLES.drinks)
-            .update({
-                is_active: !drink.is_active
-            })
-            .eq('id', drink.id)
-
-        loadDrinks()
-    }
-
-    // =========================================================================
-    // DRINK - AGGIUNGI
-    // =========================================================================
-
-    async function addDrink() {
-        if (
-            !newDrink.name ||
-            !newDrink.emoji ||
-            !newDrink.volume_ml ||
-            !newDrink.perc_alc ||
-            !newDrink.category
-        ) {
-            alert('Compila tutti i campi del drink')
+        if (!ADMIN_PASSWORD) {
+            setMessage('Password admin non configurata nel file .env.local')
             return
         }
 
-        await supabase
-            .from(TABLES.drinks)
-            .insert({
-                name: newDrink.name,
-                emoji: newDrink.emoji,
-                volume_ml: Number(newDrink.volume_ml),
-                perc_alc: Number(newDrink.perc_alc),
-                category: newDrink.category,
-                is_active: true
-            })
-
-        setNewDrink({
-            name: '',
-            emoji: '',
-            volume_ml: '',
-            perc_alc: '',
-            category: 'beer',
-            is_active: true
-        })
-
-        loadDrinks()
-    }
-
-    // =========================================================================
-    // FRASI - MODIFICA LOCALE
-    // =========================================================================
-
-    function updatePhraseField(id, field, value) {
-        setPhrases((prev) =>
-            prev.map((phrase) =>
-                phrase.id === id
-                    ? {
-                        ...phrase,
-                        [field]: value
-                    }
-                    : phrase
-            )
-        )
-    }
-
-    // =========================================================================
-    // FRASI - SALVA
-    // =========================================================================
-
-    async function savePhrase(phrase) {
-        await supabase
-            .from(TABLES.phrases)
-            .update({
-                category: phrase.category,
-                text: phrase.text,
-                is_active: phrase.is_active
-            })
-            .eq('id', phrase.id)
-
-        loadPhrases()
-    }
-
-    // =========================================================================
-    // FRASI - ATTIVA / DISATTIVA
-    // =========================================================================
-
-    async function togglePhrase(phrase) {
-        await supabase
-            .from(TABLES.phrases)
-            .update({
-                is_active: !phrase.is_active
-            })
-            .eq('id', phrase.id)
-
-        loadPhrases()
-    }
-
-    // =========================================================================
-    // FRASI - AGGIUNGI
-    // =========================================================================
-
-    async function addPhrase() {
-        if (!newPhrase.category || !newPhrase.text) {
-            alert('Compila tutti i campi della frase')
-            return
-        }
-
-        await supabase
-            .from(TABLES.phrases)
-            .insert({
-                category: newPhrase.category,
-                text: newPhrase.text,
-                is_active: true
-            })
-
-        setNewPhrase({
-            category: 'SOBRIO',
-            text: '',
-            is_active: true
-        })
-
-        loadPhrases()
-    }
-
-    // =========================================================================
-    // SESSIONI - CREA
-    // =========================================================================
-
-    async function createVacation() {
-        if (
-            !newVacation.title ||
-            !newVacation.slug
-        ) {
-            setSessionMessage(
-                'Titolo e slug sono obbligatori.'
-            )
-
-            return
-        }
-
-        setCreatingSession(true)
-        setSessionMessage('')
-
-        try {
-            const response = await fetch(
-                '/api/admin/vacations/create',
-                {
-                    method: 'POST',
-
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'x-admin-password': inputPassword
-                    },
-
-                    body: JSON.stringify({
-                        title: newVacation.title,
-                        slug: newVacation.slug,
-                        timezone: newVacation.timezone,
-
-                        startAt:
-                            newVacation.startAt ||
-                            null,
-
-                        endAt:
-                            newVacation.endAt ||
-                            null
-                    })
-                }
-            )
-
-            const result =
-                await response.json()
-
-            if (!response.ok) {
-                throw new Error(
-                    result.error ||
-                    'Errore creazione sessione'
-                )
-            }
-
-            setNewVacation({
-                title: '',
-                slug: '',
-                timezone: 'Europe/Rome',
-                startAt: '',
-                endAt: ''
-            })
-
-            setSessionMessage(
-                'Sessione creata correttamente ✓'
-            )
-
-            await loadVacations()
-
-        } catch (error) {
-            console.error(error)
-
-            setSessionMessage(
-                error.message
-            )
-
-        } finally {
-            setCreatingSession(false)
+        if (password === ADMIN_PASSWORD) {
+            setUnlocked(true)
+            setMessage('')
+        } else {
+            setMessage('Password errata.')
         }
     }
 
-    // =========================================================================
-    // SESSIONI - ATTIVA
-    // =========================================================================
+    // ==========================================================================
+    // SWITCH FILTRO TRUCEZZE (SAFE MODE)
+    // ==========================================================================
 
-    async function activateVacation(slug) {
-        const confirmed = window.confirm(
-            `Vuoi rendere attiva la sessione "${slug}"?`
-        )
+    async function toggleSafeMode() {
+        if (savingSafeMode) return
+        setSavingSafeMode(true)
+        setMessage('')
 
-        if (!confirmed) return
+        const nextValue = !safeMode
 
-        setSessionMessage(
-            'Attivazione in corso...'
-        )
-
-        try {
-            const response = await fetch(
-                '/api/admin/vacations/activate',
-                {
-                    method: 'POST',
-
-                    headers: {
-                        'Content-Type':
-                            'application/json',
-
-                        'x-admin-password':
-                            inputPassword
-                    },
-
-                    body: JSON.stringify({
-                        slug
-                    })
-                }
-            )
-
-            const result =
-                await response.json()
-
-            if (!response.ok) {
-                throw new Error(
-                    result.error ||
-                    'Errore attivazione sessione'
-                )
-            }
-
-            setSessionMessage(
-                'Sessione attivata correttamente ✓'
-            )
-
-            await loadVacations()
-
-            /*
-             * Aggiorniamo anche lo stato del vecchio
-             * flag mostrato in alto nell'Admin.
-             */
-            setVacanzaAttiva(true)
-
-        } catch (error) {
-            console.error(error)
-
-            setSessionMessage(
-                error.message
-            )
-        }
-    }
-
-
-    async function archiveVacation(slug) {
-        const confirmed = window.confirm(
-            `Vuoi davvero terminare e archiviare "${slug}"?\n\nL'app tornerà in modalità Standby.`
-        )
-
-        if (!confirmed) return
-
-        setSessionMessage(
-            'Archiviazione in corso...'
-        )
-
-        try {
-            const response = await fetch(
-                '/api/admin/vacations/archive',
-                {
-                    method: 'POST',
-
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'x-admin-password': inputPassword
-                    },
-
-                    body: JSON.stringify({
-                        slug
-                    })
-                }
-            )
-
-            const result =
-                await response.json()
-
-            if (!response.ok) {
-                throw new Error(
-                    result.error ||
-                    'Errore archiviazione sessione'
-                )
-            }
-
-            setSessionMessage(
-                'Sessione archiviata correttamente ✓'
-            )
-
-            setVacanzaAttiva(false)
-
-            await loadVacations()
-
-        } catch (error) {
-            console.error(error)
-
-            setSessionMessage(
-                error.message
-            )
-        }
-    }
-
-    // =========================================================================
-    // ATTIVA / DISATTIVA VACANZA
-    // =========================================================================
-
-    async function toggleVacanza() {
-        const newValue =
-            !vacanzaAttiva
-
-        await supabase
+        const { error } = await supabase
             .from(TABLES.appConfig)
-            .update({
-                value: newValue
-            })
-            .eq(
-                'key',
-                'vacanza_attiva'
+            .upsert(
+                {
+                    key: 'safe_mode',
+                    value: nextValue
+                },
+                { onConflict: 'key' }
             )
 
-        setVacanzaAttiva(
-            newValue
+        setSavingSafeMode(false)
+
+        if (error) {
+            console.error('Errore aggiornamento safe_mode:', error)
+            setMessage('Errore durante il salvataggio del filtro.')
+            return
+        }
+
+        setSafeMode(nextValue)
+        setMessage(
+            nextValue
+                ? 'Filtro trucezze ATTIVO: frasi spinte nascoste.'
+                : 'Filtro trucezze DISATTIVATO: modalità amici attiva.'
         )
     }
 
-    // =========================================================================
-    // LOGIN
-    // =========================================================================
+    // ==========================================================================
+    // CHIAMATA API ADMIN
+    // ==========================================================================
 
-    if (!isLogged) {
+    async function callAdminApi(body) {
+        setLoading(true)
+        setMessage('')
+
+        try {
+            const response = await fetch('/api/admin/sessions', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    password,
+                    ...body
+                })
+            })
+
+            const result = await response.json()
+
+            if (!response.ok) {
+                setMessage(result.error || 'Errore operazione admin.')
+                setLoading(false)
+                return false
+            }
+
+            setMessage(result.message || 'Operazione completata.')
+            await loadAdminData()
+            setLoading(false)
+            return true
+        } catch (error) {
+            console.error(error)
+            setMessage('Errore di rete.')
+            setLoading(false)
+            return false
+        }
+    }
+
+    // ==========================================================================
+    // CREA NUOVA SESSIONE
+    // ==========================================================================
+
+    async function handleCreateSession(e) {
+        e.preventDefault()
+
+        const ok = await callAdminApi({
+            action: 'create',
+            title,
+            slug,
+            timezone,
+            startAt: startAt ? new Date(startAt).toISOString() : null,
+            endAt: endAt ? new Date(endAt).toISOString() : null
+        })
+
+        if (ok) {
+            setTitle('')
+            setSlug('')
+            setStartAt('')
+            setEndAt('')
+        }
+    }
+
+    // ==========================================================================
+    // ATTIVA / ARCHIVIA SESSIONE
+    // ==========================================================================
+
+    async function handleActivateSession(targetSlug) {
+        await callAdminApi({
+            action: 'activate',
+            slug: targetSlug
+        })
+    }
+
+    async function handleArchiveSession(targetSlug) {
+        const confirmed = window.confirm(
+            `Vuoi terminare e archiviare "${targetSlug}"? L'app entrerà in standby.`
+        )
+        if (!confirmed) return
+
+        await callAdminApi({
+            action: 'archive',
+            slug: targetSlug
+        })
+    }
+
+    // ==========================================================================
+    // FORMATTAZIONE DATA
+    // ==========================================================================
+
+    function formatDate(dateString) {
+        if (!dateString) return '—'
+        return new Date(dateString).toLocaleString('it-IT', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+        })
+    }
+
+    // ==========================================================================
+    // STILI RIUTILIZZABILI iOS DARK
+    // ==========================================================================
+
+    const cardStyle = {
+        backgroundColor: '#111113',
+        border: '1px solid rgba(255, 255, 255, 0.08)',
+        borderRadius: '22px',
+        padding: '1.25rem',
+        marginBottom: '1rem'
+    }
+
+    const inputStyle = {
+        width: '100%',
+        padding: '0.78rem 0.9rem',
+        fontSize: '0.95rem',
+        borderRadius: '14px',
+        border: '1px solid rgba(255, 255, 255, 0.1)',
+        backgroundColor: '#1C1C1E',
+        color: '#F5F5F7',
+        outline: 'none',
+        boxSizing: 'border-box'
+    }
+
+    const labelStyle = {
+        display: 'block',
+        fontSize: '0.78rem',
+        fontWeight: 500,
+        color: '#8E8E93',
+        marginBottom: '0.35rem'
+    }
+
+    // ==========================================================================
+    // SCHERMATA BLOCCO PASSWORD
+    // ==========================================================================
+
+    if (!unlocked) {
         return (
-            <main className={styles.page}>
-                <div className={styles.card}>
-
-                    <h1 className={styles.title}>
-                        Admin
-                    </h1>
-
-                    <button
-                        className={styles.button}
-                        onClick={() =>
-                            router.push('/home')
-                        }
-                        style={{
-                            marginBottom: '10px'
-                        }}
-                    >
-                        ← Torna alla Home
-                    </button>
-
-                    <input
-                        type="password"
-                        placeholder="Inserisci password"
-                        value={inputPassword}
-                        onChange={(e) =>
-                            setInputPassword(
-                                e.target.value
-                            )
-                        }
-                        className={styles.input}
-                    />
-
-                    <button
-                        onClick={handleLogin}
-                        className={styles.button}
-                    >
-                        Conferma
-                    </button>
-
-                    {error && (
-                        <p
+            <main
+                style={{
+                    minHeight: '100vh',
+                    backgroundColor: '#000000',
+                    color: '#F5F5F7',
+                    padding: '2.5rem 1.25rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif'
+                }}
+            >
+                <div style={{ width: '100%', maxWidth: '400px' }}>
+                    <header style={{ textAlign: 'center', marginBottom: '2rem' }}>
+                        <div
                             style={{
-                                color: '#ff4d4d',
-                                textAlign: 'center'
+                                display: 'inline-block',
+                                padding: '0.28rem 0.7rem',
+                                borderRadius: '999px',
+                                backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                                border: '1px solid rgba(255, 255, 255, 0.08)',
+                                fontSize: '0.7rem',
+                                fontWeight: 600,
+                                letterSpacing: '0.08em',
+                                textTransform: 'uppercase',
+                                color: '#8E8E93',
+                                marginBottom: '0.75rem'
                             }}
                         >
-                            {error}
-                        </p>
-                    )}
+                            Area Riservata
+                        </div>
 
+                        <h1
+                            style={{
+                                fontSize: '2.2rem',
+                                fontWeight: 800,
+                                letterSpacing: '-0.03em',
+                                margin: 0
+                            }}
+                        >
+                            Admin
+                        </h1>
+                    </header>
+
+                    <form onSubmit={handleUnlock} style={cardStyle}>
+                        <label style={labelStyle}>Password amministratore</label>
+                        <input
+                            type="password"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Inserisci password"
+                            style={{ ...inputStyle, marginBottom: '0.9rem' }}
+                        />
+
+                        {message && (
+                            <div
+                                style={{
+                                    backgroundColor: 'rgba(255, 69, 58, 0.12)',
+                                    border: '1px solid rgba(255, 69, 58, 0.3)',
+                                    borderRadius: '12px',
+                                    padding: '0.65rem 0.85rem',
+                                    fontSize: '0.84rem',
+                                    color: '#FF453A',
+                                    marginBottom: '0.9rem'
+                                }}
+                            >
+                                {message}
+                            </div>
+                        )}
+
+                        <button
+                            type="submit"
+                            style={{
+                                width: '100%',
+                                padding: '0.85rem',
+                                fontSize: '0.98rem',
+                                fontWeight: 700,
+                                borderRadius: '14px',
+                                border: 'none',
+                                backgroundColor: '#F5F5F7',
+                                color: '#000000',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            Sblocca pannello
+                        </button>
+                    </form>
                 </div>
             </main>
         )
     }
 
-    // =========================================================================
-    // PANNELLO ADMIN
-    // =========================================================================
+    // ==========================================================================
+    // INTERFACCIA ADMIN COMPLETA
+    // ==========================================================================
 
     return (
-        <main className={styles.page}>
-            <div
-                className={styles.card}
-                style={{
-                    maxWidth: '900px',
-                    width: '95%',
-                    alignItems: 'stretch'
-                }}
-            >
-
-                {/* ============================================================
-                    HEADER
-                    ============================================================ */}
-
-                <h1 className={styles.title}>
-                    Admin Panel
-                </h1>
-
-                <button
-                    className={styles.button}
-                    onClick={() =>
-                        router.push('/home')
-                    }
-                    style={{
-                        marginBottom: '10px'
-                    }}
-                >
-                    ← Torna alla Home
-                </button>
-
-                {/* ============================================================
-                    ATTIVAZIONE PAGINA VACANZA
-                    ============================================================ */}
-
-                <div
-                    style={{
-                        marginBottom: '20px'
-                    }}
-                >
-                    <button
-                        onClick={toggleVacanza}
-                        className={styles.button}
-                    >
-                        Vacanza:{' '}
-
-                        {vacanzaAttiva
-                            ? 'ATTIVA 🟢'
-                            : 'DISATTIVA 🔴'}
-                    </button>
-                </div>
-
-                {/* ============================================================
-                    TAB
-                    ============================================================ */}
-
-                <div
+        <main
+            style={{
+                minHeight: '100vh',
+                backgroundColor: '#000000',
+                color: '#F5F5F7',
+                padding: '1.75rem 1.1rem 4.5rem',
+                fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif'
+            }}
+        >
+            <div style={{ width: '100%', maxWidth: '640px', margin: '0 auto' }}>
+                {/* HEADER */}
+                <header
                     style={{
                         display: 'flex',
-                        gap: '12px'
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        marginBottom: '1.5rem'
                     }}
                 >
-                    <button
-                        className={styles.button}
-                        onClick={() =>
-                            setTab('drinks')
-                        }
-                        style={{
-                            opacity:
-                                tab === 'drinks'
-                                    ? 1
-                                    : 0.6
-                        }}
-                    >
-                        Drink
-                    </button>
-
-                    <button
-                        className={styles.button}
-                        onClick={() =>
-                            setTab('phrases')
-                        }
-                        style={{
-                            opacity:
-                                tab === 'phrases'
-                                    ? 1
-                                    : 0.6
-                        }}
-                    >
-                        Frasi
-                    </button>
-
-                    <button
-                        className={styles.button}
-                        onClick={() =>
-                            setTab('sessions')
-                        }
-                        style={{
-                            opacity:
-                                tab === 'sessions'
-                                    ? 1
-                                    : 0.6
-                        }}
-                    >
-                        Sessioni
-                    </button>
-                </div>
-
-                {/* ============================================================
-                    TAB DRINK
-                    ============================================================ */}
-
-                {tab === 'drinks' && (
-                    <>
-                        <h2
+                    <div>
+                        <div
                             style={{
-                                marginTop: '8px'
+                                fontSize: '0.72rem',
+                                fontWeight: 600,
+                                letterSpacing: '0.08em',
+                                textTransform: 'uppercase',
+                                color: '#8E8E93'
                             }}
                         >
-                            Aggiungi drink
-                        </h2>
-
-                        <input
-                            className={styles.input}
-                            placeholder="Nome"
-                            value={newDrink.name}
-                            onChange={(e) =>
-                                setNewDrink({
-                                    ...newDrink,
-                                    name:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <input
-                            className={styles.input}
-                            placeholder="Emoji"
-                            value={newDrink.emoji}
-                            onChange={(e) =>
-                                setNewDrink({
-                                    ...newDrink,
-                                    emoji:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <input
-                            className={styles.input}
-                            placeholder="Volume ml"
-                            type="number"
-                            value={
-                                newDrink.volume_ml
-                            }
-                            onChange={(e) =>
-                                setNewDrink({
-                                    ...newDrink,
-                                    volume_ml:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <input
-                            className={styles.input}
-                            placeholder="Percentuale alcol"
-                            type="number"
-                            value={
-                                newDrink.perc_alc
-                            }
-                            onChange={(e) =>
-                                setNewDrink({
-                                    ...newDrink,
-                                    perc_alc:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <select
-                            className={styles.input}
-                            value={
-                                newDrink.category
-                            }
-                            onChange={(e) =>
-                                setNewDrink({
-                                    ...newDrink,
-                                    category:
-                                        e.target.value
-                                })
-                            }
-                        >
-                            <option value="beer">
-                                beer
-                            </option>
-
-                            <option value="cocktail">
-                                cocktail
-                            </option>
-
-                            <option value="shot">
-                                shot
-                            </option>
-                        </select>
-
-                        <button
-                            className={styles.button}
-                            onClick={addDrink}
-                        >
-                            Aggiungi drink
-                        </button>
-
-                        <h2
+                            Pannello di controllo
+                        </div>
+                        <h1
                             style={{
-                                marginTop: '16px'
+                                margin: '0.2rem 0 0',
+                                fontSize: '2rem',
+                                fontWeight: 800,
+                                letterSpacing: '-0.03em'
                             }}
                         >
-                            Drink esistenti
-                        </h2>
+                            Beviaml Admin
+                        </h1>
+                    </div>
 
-                        {drinks.map(
-                            (drink) => (
-                                <div
-                                    key={drink.id}
-                                    style={{
-                                        border:
-                                            '1px solid #2a2a2a',
-                                        borderRadius:
-                                            '12px',
-                                        padding:
-                                            '12px',
-                                        display:
-                                            'flex',
-                                        flexDirection:
-                                            'column',
-                                        gap:
-                                            '10px'
-                                    }}
-                                >
-                                    <input
-                                        className={
-                                            styles.input
-                                        }
-                                        value={
-                                            drink.name
-                                        }
-                                        onChange={(e) =>
-                                            updateDrinkField(
-                                                drink.id,
-                                                'name',
-                                                e.target.value
-                                            )
-                                        }
-                                    />
+                    <button
+                        type="button"
+                        onClick={() => router.push('/')}
+                        style={{
+                            backgroundColor: '#1C1C1E',
+                            color: '#F5F5F7',
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            borderRadius: '12px',
+                            padding: '0.55rem 0.9rem',
+                            fontSize: '0.85rem',
+                            fontWeight: 600,
+                            cursor: 'pointer'
+                        }}
+                    >
+                        Esci
+                    </button>
+                </header>
 
-                                    <input
-                                        className={
-                                            styles.input
-                                        }
-                                        value={
-                                            drink.emoji ||
-                                            ''
-                                        }
-                                        onChange={(e) =>
-                                            updateDrinkField(
-                                                drink.id,
-                                                'emoji',
-                                                e.target.value
-                                            )
-                                        }
-                                    />
-
-                                    <input
-                                        className={
-                                            styles.input
-                                        }
-                                        type="number"
-                                        value={
-                                            drink.volume_ml
-                                        }
-                                        onChange={(e) =>
-                                            updateDrinkField(
-                                                drink.id,
-                                                'volume_ml',
-                                                e.target.value
-                                            )
-                                        }
-                                    />
-
-                                    <input
-                                        className={
-                                            styles.input
-                                        }
-                                        type="number"
-                                        value={
-                                            drink.perc_alc
-                                        }
-                                        onChange={(e) =>
-                                            updateDrinkField(
-                                                drink.id,
-                                                'perc_alc',
-                                                e.target.value
-                                            )
-                                        }
-                                    />
-
-                                    <select
-                                        className={
-                                            styles.input
-                                        }
-                                        value={
-                                            drink.category ||
-                                            'beer'
-                                        }
-                                        onChange={(e) =>
-                                            updateDrinkField(
-                                                drink.id,
-                                                'category',
-                                                e.target.value
-                                            )
-                                        }
-                                    >
-                                        <option value="beer">
-                                            beer
-                                        </option>
-
-                                        <option value="cocktail">
-                                            cocktail
-                                        </option>
-
-                                        <option value="shot">
-                                            shot
-                                        </option>
-                                    </select>
-
-                                    <div
-                                        style={{
-                                            display:
-                                                'flex',
-                                            gap:
-                                                '10px'
-                                        }}
-                                    >
-                                        <button
-                                            className={
-                                                styles.button
-                                            }
-                                            onClick={() =>
-                                                saveDrink(
-                                                    drink
-                                                )
-                                            }
-                                        >
-                                            Salva
-                                        </button>
-
-                                        <button
-                                            className={
-                                                styles.button
-                                            }
-                                            onClick={() =>
-                                                toggleDrink(
-                                                    drink
-                                                )
-                                            }
-                                        >
-                                            {drink.is_active
-                                                ? 'Disattiva'
-                                                : 'Attiva'}
-                                        </button>
-                                    </div>
-                                </div>
-                            )
-                        )}
-                    </>
+                {/* BANNER FEEDBACK */}
+                {message && (
+                    <div
+                        style={{
+                            backgroundColor: 'rgba(10, 132, 255, 0.12)',
+                            border: '1px solid rgba(10, 132, 255, 0.3)',
+                            borderRadius: '14px',
+                            padding: '0.8rem 1rem',
+                            fontSize: '0.88rem',
+                            color: '#64D2FF',
+                            marginBottom: '1rem'
+                        }}
+                    >
+                        {message}
+                    </div>
                 )}
 
-                {/* ============================================================
-                    TAB FRASI
-                    ============================================================ */}
-
-                {tab === 'phrases' && (
-                    <>
-                        <h2
-                            style={{
-                                marginTop: '8px'
-                            }}
-                        >
-                            Aggiungi frase
-                        </h2>
-
-                        <select
-                            className={styles.input}
-                            value={
-                                newPhrase.category
-                            }
-                            onChange={(e) =>
-                                setNewPhrase({
-                                    ...newPhrase,
-                                    category:
-                                        e.target.value
-                                })
-                            }
-                        >
-                            <option value="SOBRIO">
-                                SOBRIO
-                            </option>
-
-                            <option value="MEDIO BAC">
-                                MEDIO BAC
-                            </option>
-
-                            <option value="ALTO BAC">
-                                ALTO BAC
-                            </option>
-
-                            <option value="LEGGENDA">
-                                LEGGENDA
-                            </option>
-
-                            <option value="BIRRA">
-                                BIRRA
-                            </option>
-
-                            <option value="COCKTAIL">
-                                COCKTAIL
-                            </option>
-                        </select>
-
-                        <input
-                            className={styles.input}
-                            placeholder="Testo frase"
-                            value={
-                                newPhrase.text
-                            }
-                            onChange={(e) =>
-                                setNewPhrase({
-                                    ...newPhrase,
-                                    text:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <button
-                            className={styles.button}
-                            onClick={addPhrase}
-                        >
-                            Aggiungi frase
-                        </button>
-
-                        <h2
-                            style={{
-                                marginTop: '16px'
-                            }}
-                        >
-                            Frasi esistenti
-                        </h2>
-
-                        {phrases.map(
-                            (phrase) => (
-                                <div
-                                    key={
-                                        phrase.id
-                                    }
-                                    style={{
-                                        border:
-                                            '1px solid #2a2a2a',
-                                        borderRadius:
-                                            '12px',
-                                        padding:
-                                            '12px',
-                                        display:
-                                            'flex',
-                                        flexDirection:
-                                            'column',
-                                        gap:
-                                            '10px'
-                                    }}
-                                >
-                                    <select
-                                        className={
-                                            styles.input
-                                        }
-                                        value={
-                                            phrase.category
-                                        }
-                                        onChange={(e) =>
-                                            updatePhraseField(
-                                                phrase.id,
-                                                'category',
-                                                e.target.value
-                                            )
-                                        }
-                                    >
-                                        <option value="SOBRIO">
-                                            SOBRIO
-                                        </option>
-
-                                        <option value="MEDIO BAC">
-                                            MEDIO BAC
-                                        </option>
-
-                                        <option value="ALTO BAC">
-                                            ALTO BAC
-                                        </option>
-
-                                        <option value="LEGGENDA">
-                                            LEGGENDA
-                                        </option>
-
-                                        <option value="BIRRA">
-                                            BIRRA
-                                        </option>
-
-                                        <option value="COCKTAIL">
-                                            COCKTAIL
-                                        </option>
-                                    </select>
-
-                                    <input
-                                        className={
-                                            styles.input
-                                        }
-                                        value={
-                                            phrase.text
-                                        }
-                                        onChange={(e) =>
-                                            updatePhraseField(
-                                                phrase.id,
-                                                'text',
-                                                e.target.value
-                                            )
-                                        }
-                                    />
-
-                                    <div
-                                        style={{
-                                            display:
-                                                'flex',
-                                            gap:
-                                                '10px'
-                                        }}
-                                    >
-                                        <button
-                                            className={
-                                                styles.button
-                                            }
-                                            onClick={() =>
-                                                savePhrase(
-                                                    phrase
-                                                )
-                                            }
-                                        >
-                                            Salva
-                                        </button>
-
-                                        <button
-                                            className={
-                                                styles.button
-                                            }
-                                            onClick={() =>
-                                                togglePhrase(
-                                                    phrase
-                                                )
-                                            }
-                                        >
-                                            {phrase.is_active
-                                                ? 'Disattiva'
-                                                : 'Attiva'}
-                                        </button>
-                                    </div>
-                                </div>
-                            )
-                        )}
-                    </>
-                )}
-
-                {/* ============================================================
-                    TAB SESSIONI
-                    ============================================================ */}
-
-                {tab === 'sessions' && (
-                    <>
-                        <h2
-                            style={{
-                                marginTop: '8px'
-                            }}
-                        >
-                            Nuova sessione
-                        </h2>
-
-                        <p
-                            style={{
-                                opacity: 0.7,
-                                marginTop: 0
-                            }}
-                        >
-                            Crea una nuova vacanza.
-                            La sessione verrà creata
-                            inizialmente come DRAFT e
-                            non sarà ancora attiva.
-                        </p>
-
-                        <input
-                            className={styles.input}
-                            placeholder="Titolo — es. IBIZA 2027"
-                            value={
-                                newVacation.title
-                            }
-                            onChange={(e) =>
-                                setNewVacation({
-                                    ...newVacation,
-                                    title:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <input
-                            className={styles.input}
-                            placeholder="Slug — es. ibiza_2027"
-                            value={
-                                newVacation.slug
-                            }
-                            onChange={(e) =>
-                                setNewVacation({
-                                    ...newVacation,
-
-                                    slug:
-                                        e.target.value
-                                            .toLowerCase()
-                                            .replace(
-                                                /[^a-z0-9_]/g,
-                                                '_'
-                                            )
-                                })
-                            }
-                        />
-
-                        <input
-                            className={styles.input}
-                            placeholder="Timezone"
-                            value={
-                                newVacation.timezone
-                            }
-                            onChange={(e) =>
-                                setNewVacation({
-                                    ...newVacation,
-
-                                    timezone:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <label
-                            style={{
-                                opacity: 0.7,
-                                fontSize: '13px',
-                                marginTop: '5px'
-                            }}
-                        >
-                            Inizio vacanza
-                        </label>
-
-                        <input
-                            className={styles.input}
-                            type="datetime-local"
-                            value={
-                                newVacation.startAt
-                            }
-                            onChange={(e) =>
-                                setNewVacation({
-                                    ...newVacation,
-
-                                    startAt:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <label
-                            style={{
-                                opacity: 0.7,
-                                fontSize: '13px',
-                                marginTop: '5px'
-                            }}
-                        >
-                            Fine vacanza
-                        </label>
-
-                        <input
-                            className={styles.input}
-                            type="datetime-local"
-                            value={
-                                newVacation.endAt
-                            }
-                            onChange={(e) =>
-                                setNewVacation({
-                                    ...newVacation,
-
-                                    endAt:
-                                        e.target.value
-                                })
-                            }
-                        />
-
-                        <button
-                            className={styles.button}
-                            onClick={
-                                createVacation
-                            }
-                            disabled={
-                                creatingSession
-                            }
-                        >
-                            {creatingSession
-                                ? 'Creazione...'
-                                : 'Crea sessione'}
-                        </button>
-
-                        {sessionMessage && (
+                {/* 1. FILTRO TRUCEZZE (SAFE MODE) */}
+                <section style={cardStyle}>
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '1rem'
+                        }}
+                    >
+                        <div>
                             <div
                                 style={{
-                                    marginTop:
-                                        '10px',
-                                    padding:
-                                        '12px',
-                                    border:
-                                        '1px solid #2a2a2a',
-                                    borderRadius:
-                                        '12px'
+                                    fontSize: '0.72rem',
+                                    fontWeight: 600,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.07em',
+                                    color: '#8E8E93',
+                                    marginBottom: '0.25rem'
                                 }}
                             >
-                                {sessionMessage}
+                                Contenuti & Battute
                             </div>
-                        )}
+                            <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#F5F5F7' }}>
+                                Filtro trucezze (Safe Mode)
+                            </div>
+                            <p style={{ margin: '0.3rem 0 0', fontSize: '0.82rem', color: '#8E8E93', lineHeight: 1.4 }}>
+                                {safeMode
+                                    ? 'Attivo: frasi spinte nascoste per ospiti e serate tranquille.'
+                                    : 'Disattivato: tutte le frasi truci e senza filtri sono visibili.'}
+                            </p>
+                        </div>
 
-                        <h2
+                        {/* iOS TOGGLE SWITCH */}
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked={safeMode}
+                            disabled={savingSafeMode}
+                            onClick={toggleSafeMode}
                             style={{
-                                marginTop: '28px'
+                                flexShrink: 0,
+                                width: '54px',
+                                height: '32px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                padding: '3px',
+                                backgroundColor: safeMode ? '#30D158' : '#3A3A3C',
+                                cursor: savingSafeMode ? 'not-allowed' : 'pointer',
+                                transition: 'background-color 0.25s ease',
+                                display: 'flex',
+                                alignItems: 'center'
                             }}
                         >
-                            Sessioni esistenti
-                        </h2>
-
-                        {vacations.map(
-                            (vacation) => (
-                                <div
-                                    key={
-                                        vacation.id
-                                    }
-                                    style={{
-                                        border:
-                                            '1px solid #2a2a2a',
-                                        borderRadius:
-                                            '12px',
-                                        padding:
-                                            '14px',
-                                        marginBottom:
-                                            '10px'
-                                    }}
-                                >
-                                    <div
-                                        style={{
-                                            fontSize:
-                                                '18px',
-                                            fontWeight:
-                                                '600'
-                                        }}
-                                    >
-                                        {
-                                            vacation.title
-                                        }
-                                    </div>
-
-                                    <div
-                                        style={{
-                                            marginTop:
-                                                '5px',
-                                            opacity:
-                                                0.65,
-                                            fontSize:
-                                                '13px'
-                                        }}
-                                    >
-                                        {
-                                            vacation.slug
-                                        }
-                                    </div>
-
-                                    <div
-                                        style={{
-                                            marginTop:
-                                                '10px',
-                                            fontSize:
-                                                '13px'
-                                        }}
-                                    >
-                                        Stato:{' '}
-
-                                        <strong>
-                                            {
-                                                vacation.status
-                                                    ?.toUpperCase()
-                                            }
-                                        </strong>
-                                    </div>
-
-                                    {/* =========================================
-                                        PULSANTE RENDI ATTIVA
-
-                                        Compare solamente sulle sessioni DRAFT.
-                                        ========================================= */}
-
-                                    {vacation.status === 'draft' && (
-                                        <button
-                                            className={
-                                                styles.button
-                                            }
-                                            style={{
-                                                marginTop:
-                                                    '12px'
-                                            }}
-                                            onClick={() =>
-                                                activateVacation(
-                                                    vacation.slug
-                                                )
-                                            }
-                                        >
-                                            Rendi attiva
-                                        </button>
-                                    )}
-
-                                    {vacation.status === 'active' && (
-                                        <button
-                                            className={styles.button}
-                                            style={{
-                                                marginTop: '12px'
-                                            }}
-                                            onClick={() =>
-                                                archiveVacation(
-                                                    vacation.slug
-                                                )
-                                            }
-                                        >
-                                            Termina e archivia
-                                        </button>
-                                    )}
-
-                                </div>
-                            )
-                        )}
-
-
-
-                        {vacations.length === 0 && (
-                            <p
+                            <span
                                 style={{
-                                    opacity: 0.6
+                                    width: '26px',
+                                    height: '26px',
+                                    borderRadius: '50%',
+                                    backgroundColor: '#FFFFFF',
+                                    boxShadow: '0 2px 5px rgba(0, 0, 0, 0.35)',
+                                    transform: safeMode ? 'translateX(22px)' : 'translateX(0px)',
+                                    transition: 'transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1)'
+                                }}
+                            />
+                        </button>
+                    </div>
+                </section>
+
+                {/* 2. STATO SESSIONE ATTIVA */}
+                <section style={cardStyle}>
+                    <div
+                        style={{
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.07em',
+                            color: '#8E8E93',
+                            marginBottom: '0.4rem'
+                        }}
+                    >
+                        Stato attuale
+                    </div>
+
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '0.75rem',
+                            flexWrap: 'wrap'
+                        }}
+                    >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                            <span
+                                style={{
+                                    width: '10px',
+                                    height: '10px',
+                                    borderRadius: '50%',
+                                    backgroundColor: activeVacationSlug ? '#30D158' : '#FF9F0A'
+                                }}
+                            />
+                            <strong style={{ fontSize: '1.1rem', fontWeight: 700 }}>
+                                {activeVacationSlug || 'Standby (nessuna sessione attiva)'}
+                            </strong>
+                        </div>
+
+                        {activeVacationSlug && (
+                            <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => handleArchiveSession(activeVacationSlug)}
+                                style={{
+                                    backgroundColor: 'rgba(255, 69, 58, 0.14)',
+                                    color: '#FF453A',
+                                    border: '1px solid rgba(255, 69, 58, 0.3)',
+                                    borderRadius: '12px',
+                                    padding: '0.5rem 0.85rem',
+                                    fontSize: '0.82rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer'
                                 }}
                             >
-                                Nessuna sessione presente.
-                            </p>
+                                Termina e archivia
+                            </button>
                         )}
+                    </div>
+                </section>
 
-                    </>
-                )}
+                {/* 3. CREA NUOVA SESSIONE */}
+                <section style={cardStyle}>
+                    <div
+                        style={{
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.07em',
+                            color: '#8E8E93',
+                            marginBottom: '0.9rem'
+                        }}
+                    >
+                        Nuova sessione
+                    </div>
 
+                    <form onSubmit={handleCreateSession} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                            <div>
+                                <label style={labelStyle}>Nome vacanza</label>
+                                <input
+                                    type="text"
+                                    value={title}
+                                    onChange={(e) => setTitle(e.target.value)}
+                                    placeholder="Ibiza 2027"
+                                    required
+                                    style={inputStyle}
+                                />
+                            </div>
+
+                            <div>
+                                <label style={labelStyle}>Slug (tabella DB)</label>
+                                <input
+                                    type="text"
+                                    value={slug}
+                                    onChange={(e) => setSlug(e.target.value)}
+                                    placeholder="ibiza_2027"
+                                    required
+                                    style={inputStyle}
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label style={labelStyle}>Timezone</label>
+                            <input
+                                type="text"
+                                value={timezone}
+                                onChange={(e) => setTimezone(e.target.value)}
+                                placeholder="Europe/Rome"
+                                required
+                                style={inputStyle}
+                            />
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                            <div>
+                                <label style={labelStyle}>Inizio (opzionale)</label>
+                                <input
+                                    type="datetime-local"
+                                    value={startAt}
+                                    onChange={(e) => setStartAt(e.target.value)}
+                                    style={inputStyle}
+                                />
+                            </div>
+
+                            <div>
+                                <label style={labelStyle}>Fine (opzionale)</label>
+                                <input
+                                    type="datetime-local"
+                                    value={endAt}
+                                    onChange={(e) => setEndAt(e.target.value)}
+                                    style={inputStyle}
+                                />
+                            </div>
+                        </div>
+
+                        <button
+                            type="submit"
+                            disabled={loading}
+                            style={{
+                                width: '100%',
+                                marginTop: '0.25rem',
+                                padding: '0.88rem',
+                                fontSize: '0.98rem',
+                                fontWeight: 700,
+                                borderRadius: '14px',
+                                border: 'none',
+                                backgroundColor: '#F5F5F7',
+                                color: '#000000',
+                                cursor: loading ? 'not-allowed' : 'pointer',
+                                opacity: loading ? 0.6 : 1
+                            }}
+                        >
+                            {loading ? 'Creazione tabelle...' : 'Crea sessione'}
+                        </button>
+                    </form>
+                </section>
+
+                {/* 4. ELENCO SESSIONI ESISTENTI */}
+                <section style={cardStyle}>
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            marginBottom: '0.9rem'
+                        }}
+                    >
+                        <span
+                            style={{
+                                fontSize: '0.72rem',
+                                fontWeight: 600,
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.07em',
+                                color: '#8E8E93'
+                            }}
+                        >
+                            Tutte le sessioni
+                        </span>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#636366' }}>
+                            {vacations.length}
+                        </span>
+                    </div>
+
+                    {vacations.length === 0 ? (
+                        <div style={{ textAlign: 'center', color: '#636366', fontSize: '0.88rem', padding: '1rem 0' }}>
+                            Nessuna sessione presente.
+                        </div>
+                    ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                            {vacations.map((v) => {
+                                const isActive = v.slug === activeVacationSlug
+                                return (
+                                    <div
+                                        key={v.slug}
+                                        style={{
+                                            backgroundColor: '#1C1C1E',
+                                            border: isActive
+                                                ? '1px solid rgba(48, 209, 88, 0.4)'
+                                                : '1px solid rgba(255, 255, 255, 0.06)',
+                                            borderRadius: '16px',
+                                            padding: '0.95rem 1rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: '0.75rem',
+                                            flexWrap: 'wrap'
+                                        }}
+                                    >
+                                        <div>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                <strong style={{ fontSize: '1rem', fontWeight: 700, color: '#F5F5F7' }}>
+                                                    {v.title}
+                                                </strong>
+                                                <span
+                                                    style={{
+                                                        fontSize: '0.68rem',
+                                                        fontWeight: 700,
+                                                        textTransform: 'uppercase',
+                                                        letterSpacing: '0.06em',
+                                                        padding: '0.18rem 0.5rem',
+                                                        borderRadius: '999px',
+                                                        backgroundColor: isActive
+                                                            ? 'rgba(48, 209, 88, 0.16)'
+                                                            : 'rgba(255, 255, 255, 0.08)',
+                                                        color: isActive ? '#30D158' : '#8E8E93'
+                                                    }}
+                                                >
+                                                    {isActive ? 'Attiva' : v.status}
+                                                </span>
+                                            </div>
+
+                                            <div style={{ fontSize: '0.78rem', color: '#8E8E93', marginTop: '0.3rem' }}>
+                                                Slug: <span style={{ color: '#D1D1D6' }}>{v.slug}</span> · {v.timezone}
+                                            </div>
+
+                                            <div style={{ fontSize: '0.75rem', color: '#636366', marginTop: '0.15rem' }}>
+                                                {formatDate(v.start_at)} → {formatDate(v.end_at)}
+                                            </div>
+                                        </div>
+
+                                        {!isActive && (
+                                            <button
+                                                type="button"
+                                                disabled={loading}
+                                                onClick={() => handleActivateSession(v.slug)}
+                                                style={{
+                                                    backgroundColor: '#0A84FF',
+                                                    color: '#FFFFFF',
+                                                    border: 'none',
+                                                    borderRadius: '11px',
+                                                    padding: '0.5rem 0.85rem',
+                                                    fontSize: '0.82rem',
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer'
+                                                }}
+                                            >
+                                                Rendi attiva
+                                            </button>
+                                        )}
+                                    </div>
+                                )
+                            })}
+                        </div>
+                    )}
+                </section>
             </div>
         </main>
     )
