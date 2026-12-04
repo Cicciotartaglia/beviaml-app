@@ -5,12 +5,13 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '../../lib/supabase'
 import { TABLES } from '../../lib/tableNames'
 
+const ADMIN_PIN = '1234'
+
 export default function AdminPage() {
     const router = useRouter()
 
     const [password, setPassword] = useState('')
     const [unlocked, setUnlocked] = useState(false)
-    const [unlocking, setUnlocking] = useState(false)
 
     // Configurazioni globali
     const [safeMode, setSafeMode] = useState(false)
@@ -69,48 +70,19 @@ export default function AdminPage() {
     }, [unlocked])
 
     // ==========================================================================
-    // SBLOCCO ADMIN TRAMITE API SERVER (/api/admin/sessions)
+    // SBLOCCO ADMIN (PIN 1234)
     // ==========================================================================
 
-    async function handleUnlock(e) {
+    function handleUnlock(e) {
         e.preventDefault()
-        if (!password.trim() || unlocking) return
 
-        setUnlocking(true)
-        setMessage('')
-        setIsError(false)
-
-        try {
-            const response = await fetch('/api/admin/sessions', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    password,
-                    action: 'verify'
-                })
-            })
-
-            const result = await response.json()
-
-            // Se la password è errata l'API risponde 401
-            if (response.status === 401) {
-                setIsError(true)
-                setMessage(result.error || 'Password amministratore non valida.')
-                setUnlocking(false)
-                return
-            }
-
-            // Qualsiasi altra risposta (200 ok oppure 400 "Azione non valida" se verify non è gestito)
-            // conferma che la password ha superato il controllo lato server
+        if (password.trim() === ADMIN_PIN) {
             setUnlocked(true)
             setMessage('')
             setIsError(false)
-        } catch (err) {
-            console.error(err)
+        } else {
             setIsError(true)
-            setMessage('Errore di connessione con il server.')
-        } finally {
-            setUnlocking(false)
+            setMessage('Codice errato.')
         }
     }
 
@@ -170,7 +142,7 @@ export default function AdminPage() {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    password,
+                    password: password.trim() || ADMIN_PIN,
                     ...body
                 })
             })
@@ -192,7 +164,7 @@ export default function AdminPage() {
         } catch (error) {
             console.error(error)
             setIsError(true)
-            setMessage('Errore di rete.')
+            setMessage('Errore di connessione con il server.')
             setLoading(false)
             return false
         }
@@ -368,13 +340,13 @@ export default function AdminPage() {
                             type="password"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            placeholder="Password"
+                            placeholder="Codice"
                             autoFocus
                             style={{
                                 ...inputStyle,
                                 marginBottom: '12px',
                                 textAlign: 'center',
-                                letterSpacing: '0.12em'
+                                letterSpacing: '0.14em'
                             }}
                         />
 
@@ -396,7 +368,6 @@ export default function AdminPage() {
 
                         <button
                             type="submit"
-                            disabled={unlocking || !password.trim()}
                             style={{
                                 width: '100%',
                                 padding: '13px',
@@ -407,12 +378,11 @@ export default function AdminPage() {
                                 border: 'none',
                                 backgroundColor: '#0A84FF',
                                 color: '#FFFFFF',
-                                cursor: unlocking ? 'not-allowed' : 'pointer',
-                                opacity: unlocking || !password.trim() ? 0.5 : 1,
+                                cursor: 'pointer',
                                 fontFamily: fontStack
                             }}
                         >
-                            {unlocking ? 'Verifica...' : 'Continua'}
+                            Continua
                         </button>
                     </form>
 
