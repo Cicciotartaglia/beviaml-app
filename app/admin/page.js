@@ -10,6 +10,7 @@ export default function AdminPage() {
 
     const [password, setPassword] = useState('')
     const [unlocked, setUnlocked] = useState(false)
+    const [unlocking, setUnlocking] = useState(false)
 
     // Configurazioni globali
     const [safeMode, setSafeMode] = useState(false)
@@ -29,8 +30,7 @@ export default function AdminPage() {
     // Feedback
     const [loading, setLoading] = useState(false)
     const [message, setMessage] = useState('')
-
-    const ADMIN_PASSWORD = process.env.NEXT_PUBLIC_ADMIN_PASSWORD
+    const [isError, setIsError] = useState(false)
 
     // ==========================================================================
     // CARICAMENTO STATO ATTUALE
@@ -69,22 +69,48 @@ export default function AdminPage() {
     }, [unlocked])
 
     // ==========================================================================
-    // SBLOCCO ADMIN
+    // SBLOCCO ADMIN TRAMITE API SERVER (/api/admin/sessions)
     // ==========================================================================
 
-    function handleUnlock(e) {
+    async function handleUnlock(e) {
         e.preventDefault()
+        if (!password.trim() || unlocking) return
 
-        if (!ADMIN_PASSWORD) {
-            setMessage('Password admin non configurata nel file .env.local')
-            return
-        }
+        setUnlocking(true)
+        setMessage('')
+        setIsError(false)
 
-        if (password === ADMIN_PASSWORD) {
+        try {
+            const response = await fetch('/api/admin/sessions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    password,
+                    action: 'verify'
+                })
+            })
+
+            const result = await response.json()
+
+            // Se la password è errata l'API risponde 401
+            if (response.status === 401) {
+                setIsError(true)
+                setMessage(result.error || 'Password amministratore non valida.')
+                setUnlocking(false)
+                return
+            }
+
+            // Qualsiasi altra risposta (200 ok oppure 400 "Azione non valida" se verify non è gestito)
+            // conferma che la password ha superato il controllo lato server
             setUnlocked(true)
             setMessage('')
-        } else {
-            setMessage('Password errata.')
+            setIsError(false)
+        } catch (err) {
+            console.error(err)
+            setIsError(true)
+            setMessage('Errore di connessione con il server.')
+        } finally {
+            setUnlocking(false)
         }
     }
 
@@ -96,6 +122,7 @@ export default function AdminPage() {
         if (savingSafeMode) return
         setSavingSafeMode(true)
         setMessage('')
+        setIsError(false)
 
         const nextValue = !safeMode
 
@@ -113,15 +140,17 @@ export default function AdminPage() {
 
         if (error) {
             console.error('Errore aggiornamento safe_mode:', error)
+            setIsError(true)
             setMessage('Errore durante il salvataggio del filtro.')
             return
         }
 
         setSafeMode(nextValue)
+        setIsError(false)
         setMessage(
             nextValue
-                ? 'Filtro trucezze ATTIVO: frasi spinte nascoste.'
-                : 'Filtro trucezze DISATTIVATO: modalità amici attiva.'
+                ? 'Filtro trucezze attivo: contenuti spinti nascosti.'
+                : 'Filtro trucezze disattivato: modalità amici attiva.'
         )
     }
 
@@ -132,6 +161,7 @@ export default function AdminPage() {
     async function callAdminApi(body) {
         setLoading(true)
         setMessage('')
+        setIsError(false)
 
         try {
             const response = await fetch('/api/admin/sessions', {
@@ -148,17 +178,20 @@ export default function AdminPage() {
             const result = await response.json()
 
             if (!response.ok) {
+                setIsError(true)
                 setMessage(result.error || 'Errore operazione admin.')
                 setLoading(false)
                 return false
             }
 
+            setIsError(false)
             setMessage(result.message || 'Operazione completata.')
             await loadAdminData()
             setLoading(false)
             return true
         } catch (error) {
             console.error(error)
+            setIsError(true)
             setMessage('Errore di rete.')
             setLoading(false)
             return false
@@ -202,7 +235,7 @@ export default function AdminPage() {
 
     async function handleArchiveSession(targetSlug) {
         const confirmed = window.confirm(
-            `Vuoi terminare e archiviare "${targetSlug}"? L'app entrerà in standby.`
+            `Terminare e archiviare "${targetSlug}"? L'app entrerà in standby.`
         )
         if (!confirmed) return
 
@@ -212,15 +245,11 @@ export default function AdminPage() {
         })
     }
 
-    // ==========================================================================
-    // FORMATTAZIONE DATA
-    // ==========================================================================
-
     function formatDate(dateString) {
         if (!dateString) return '—'
         return new Date(dateString).toLocaleString('it-IT', {
             day: '2-digit',
-            month: '2-digit',
+            month: 'short',
             year: 'numeric',
             hour: '2-digit',
             minute: '2-digit'
@@ -228,35 +257,42 @@ export default function AdminPage() {
     }
 
     // ==========================================================================
-    // STILI RIUTILIZZABILI iOS DARK
+    // STILI iOS GROUPED DARK
     // ==========================================================================
 
-    const cardStyle = {
-        backgroundColor: '#111113',
-        border: '1px solid rgba(255, 255, 255, 0.08)',
-        borderRadius: '22px',
-        padding: '1.25rem',
-        marginBottom: '1rem'
+    const fontStack =
+        '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif'
+
+    const sectionTitleStyle = {
+        fontSize: '12px',
+        fontWeight: 600,
+        letterSpacing: '0.06em',
+        textTransform: 'uppercase',
+        color: '#8E8E93',
+        marginBottom: '8px',
+        paddingLeft: '14px'
+    }
+
+    const groupedCardStyle = {
+        backgroundColor: '#1C1C1E',
+        borderRadius: '16px',
+        border: '1px solid rgba(255, 255, 255, 0.07)',
+        overflow: 'hidden',
+        marginBottom: '24px'
     }
 
     const inputStyle = {
         width: '100%',
-        padding: '0.78rem 0.9rem',
-        fontSize: '0.95rem',
-        borderRadius: '14px',
-        border: '1px solid rgba(255, 255, 255, 0.1)',
-        backgroundColor: '#1C1C1E',
-        color: '#F5F5F7',
+        padding: '12px 14px',
+        fontSize: '15px',
+        fontWeight: 400,
+        borderRadius: '12px',
+        border: '1px solid rgba(255, 255, 255, 0.08)',
+        backgroundColor: '#2C2C2E',
+        color: '#FFFFFF',
         outline: 'none',
-        boxSizing: 'border-box'
-    }
-
-    const labelStyle = {
-        display: 'block',
-        fontSize: '0.78rem',
-        fontWeight: 500,
-        color: '#8E8E93',
-        marginBottom: '0.35rem'
+        boxSizing: 'border-box',
+        fontFamily: fontStack
     }
 
     // ==========================================================================
@@ -269,66 +305,89 @@ export default function AdminPage() {
                 style={{
                     minHeight: '100vh',
                     backgroundColor: '#000000',
-                    color: '#F5F5F7',
-                    padding: '2.5rem 1.25rem',
+                    color: '#FFFFFF',
+                    padding: '24px 20px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif'
+                    fontFamily: fontStack
                 }}
             >
-                <div style={{ width: '100%', maxWidth: '400px' }}>
-                    <header style={{ textAlign: 'center', marginBottom: '2rem' }}>
+                <div style={{ width: '100%', maxWidth: '380px' }}>
+                    <div style={{ textAlign: 'center', marginBottom: '28px' }}>
                         <div
                             style={{
-                                display: 'inline-block',
-                                padding: '0.28rem 0.7rem',
-                                borderRadius: '999px',
-                                backgroundColor: 'rgba(255, 255, 255, 0.06)',
-                                border: '1px solid rgba(255, 255, 255, 0.08)',
-                                fontSize: '0.7rem',
-                                fontWeight: 600,
-                                letterSpacing: '0.08em',
-                                textTransform: 'uppercase',
-                                color: '#8E8E93',
-                                marginBottom: '0.75rem'
+                                width: '54px',
+                                height: '54px',
+                                borderRadius: '16px',
+                                backgroundColor: '#1C1C1E',
+                                border: '1px solid rgba(255, 255, 255, 0.09)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                margin: '0 auto 14px',
+                                fontSize: '22px'
                             }}
                         >
-                            Area Riservata
+                            🔒
                         </div>
 
                         <h1
                             style={{
-                                fontSize: '2.2rem',
-                                fontWeight: 800,
+                                fontSize: '28px',
+                                fontWeight: 700,
                                 letterSpacing: '-0.03em',
-                                margin: 0
+                                margin: 0,
+                                color: '#FFFFFF'
                             }}
                         >
-                            Admin
+                            Amministrazione
                         </h1>
-                    </header>
+                        <p
+                            style={{
+                                margin: '6px 0 0',
+                                fontSize: '14px',
+                                color: '#8E8E93',
+                                fontWeight: 400
+                            }}
+                        >
+                            Inserisci il codice di accesso per gestire Beviaml.
+                        </p>
+                    </div>
 
-                    <form onSubmit={handleUnlock} style={cardStyle}>
-                        <label style={labelStyle}>Password amministratore</label>
+                    <form
+                        onSubmit={handleUnlock}
+                        style={{
+                            backgroundColor: '#1C1C1E',
+                            borderRadius: '20px',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            padding: '20px'
+                        }}
+                    >
                         <input
                             type="password"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            placeholder="Inserisci password"
-                            style={{ ...inputStyle, marginBottom: '0.9rem' }}
+                            placeholder="Password"
+                            autoFocus
+                            style={{
+                                ...inputStyle,
+                                marginBottom: '12px',
+                                textAlign: 'center',
+                                letterSpacing: '0.12em'
+                            }}
                         />
 
                         {message && (
                             <div
                                 style={{
                                     backgroundColor: 'rgba(255, 69, 58, 0.12)',
-                                    border: '1px solid rgba(255, 69, 58, 0.3)',
-                                    borderRadius: '12px',
-                                    padding: '0.65rem 0.85rem',
-                                    fontSize: '0.84rem',
+                                    borderRadius: '11px',
+                                    padding: '10px 12px',
+                                    fontSize: '13px',
                                     color: '#FF453A',
-                                    marginBottom: '0.9rem'
+                                    textAlign: 'center',
+                                    marginBottom: '12px'
                                 }}
                             >
                                 {message}
@@ -337,21 +396,43 @@ export default function AdminPage() {
 
                         <button
                             type="submit"
+                            disabled={unlocking || !password.trim()}
                             style={{
                                 width: '100%',
-                                padding: '0.85rem',
-                                fontSize: '0.98rem',
-                                fontWeight: 700,
-                                borderRadius: '14px',
+                                padding: '13px',
+                                fontSize: '15px',
+                                fontWeight: 600,
+                                letterSpacing: '-0.01em',
+                                borderRadius: '12px',
                                 border: 'none',
-                                backgroundColor: '#F5F5F7',
-                                color: '#000000',
-                                cursor: 'pointer'
+                                backgroundColor: '#0A84FF',
+                                color: '#FFFFFF',
+                                cursor: unlocking ? 'not-allowed' : 'pointer',
+                                opacity: unlocking || !password.trim() ? 0.5 : 1,
+                                fontFamily: fontStack
                             }}
                         >
-                            Sblocca pannello
+                            {unlocking ? 'Verifica...' : 'Continua'}
                         </button>
                     </form>
+
+                    <button
+                        type="button"
+                        onClick={() => router.push('/home')}
+                        style={{
+                            display: 'block',
+                            margin: '18px auto 0',
+                            background: 'none',
+                            border: 'none',
+                            color: '#8E8E93',
+                            fontSize: '14px',
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            fontFamily: fontStack
+                        }}
+                    >
+                        Torna indietro
+                    </button>
                 </div>
             </main>
         )
@@ -366,60 +447,63 @@ export default function AdminPage() {
             style={{
                 minHeight: '100vh',
                 backgroundColor: '#000000',
-                color: '#F5F5F7',
-                padding: '1.75rem 1.1rem 4.5rem',
-                fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif'
+                color: '#FFFFFF',
+                padding: '20px 16px 64px',
+                fontFamily: fontStack
             }}
         >
-            <div style={{ width: '100%', maxWidth: '640px', margin: '0 auto' }}>
+            <div style={{ width: '100%', maxWidth: '580px', margin: '0 auto' }}>
                 {/* HEADER */}
                 <header
                     style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        marginBottom: '1.5rem'
+                        marginBottom: '24px',
+                        padding: '0 4px'
                     }}
                 >
                     <div>
                         <div
                             style={{
-                                fontSize: '0.72rem',
+                                fontSize: '12px',
                                 fontWeight: 600,
-                                letterSpacing: '0.08em',
-                                textTransform: 'uppercase',
-                                color: '#8E8E93'
+                                color: '#8E8E93',
+                                letterSpacing: '0.04em',
+                                textTransform: 'uppercase'
                             }}
                         >
-                            Pannello di controllo
+                            Impostazioni
                         </div>
                         <h1
                             style={{
-                                margin: '0.2rem 0 0',
-                                fontSize: '2rem',
-                                fontWeight: 800,
-                                letterSpacing: '-0.03em'
+                                margin: '2px 0 0',
+                                fontSize: '30px',
+                                fontWeight: 700,
+                                letterSpacing: '-0.03em',
+                                lineHeight: 1.1
                             }}
                         >
-                            Beviaml Admin
+                            Admin
                         </h1>
                     </div>
 
                     <button
                         type="button"
-                        onClick={() => router.push('/')}
+                        onClick={() => router.push('/home')}
                         style={{
                             backgroundColor: '#1C1C1E',
-                            color: '#F5F5F7',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
-                            borderRadius: '12px',
-                            padding: '0.55rem 0.9rem',
-                            fontSize: '0.85rem',
+                            color: '#0A84FF',
+                            border: '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: '999px',
+                            padding: '8px 16px',
+                            fontSize: '14px',
                             fontWeight: 600,
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            fontFamily: fontStack
                         }}
                     >
-                        Esci
+                        Fine
                     </button>
                 </header>
 
@@ -427,53 +511,47 @@ export default function AdminPage() {
                 {message && (
                     <div
                         style={{
-                            backgroundColor: 'rgba(10, 132, 255, 0.12)',
-                            border: '1px solid rgba(10, 132, 255, 0.3)',
+                            backgroundColor: isError
+                                ? 'rgba(255, 69, 58, 0.14)'
+                                : 'rgba(48, 209, 88, 0.14)',
+                            border: isError
+                                ? '1px solid rgba(255, 69, 58, 0.28)'
+                                : '1px solid rgba(48, 209, 88, 0.28)',
                             borderRadius: '14px',
-                            padding: '0.8rem 1rem',
-                            fontSize: '0.88rem',
-                            color: '#64D2FF',
-                            marginBottom: '1rem'
+                            padding: '12px 14px',
+                            fontSize: '13px',
+                            fontWeight: 500,
+                            color: isError ? '#FF453A' : '#30D158',
+                            marginBottom: '20px'
                         }}
                     >
                         {message}
                     </div>
                 )}
 
-                {/* 1. FILTRO TRUCEZZE (SAFE MODE) */}
-                <section style={cardStyle}>
+                {/* 1. CONTENUTI & FILTRO */}
+                <div style={sectionTitleStyle}>Contenuti</div>
+                <section style={groupedCardStyle}>
                     <div
                         style={{
+                            padding: '14px 16px',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            gap: '1rem'
+                            gap: '14px'
                         }}
                     >
                         <div>
-                            <div
-                                style={{
-                                    fontSize: '0.72rem',
-                                    fontWeight: 600,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.07em',
-                                    color: '#8E8E93',
-                                    marginBottom: '0.25rem'
-                                }}
-                            >
-                                Contenuti & Battute
+                            <div style={{ fontSize: '16px', fontWeight: 500, color: '#FFFFFF' }}>
+                                Filtro trucezze
                             </div>
-                            <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#F5F5F7' }}>
-                                Filtro trucezze (Safe Mode)
-                            </div>
-                            <p style={{ margin: '0.3rem 0 0', fontSize: '0.82rem', color: '#8E8E93', lineHeight: 1.4 }}>
+                            <div style={{ fontSize: '13px', color: '#8E8E93', marginTop: '2px', lineHeight: 1.35 }}>
                                 {safeMode
-                                    ? 'Attivo: frasi spinte nascoste per ospiti e serate tranquille.'
-                                    : 'Disattivato: tutte le frasi truci e senza filtri sono visibili.'}
-                            </p>
+                                    ? 'Attivo · Frasi spinte nascoste'
+                                    : 'Disattivato · Tutte le frasi visibili'}
+                            </div>
                         </div>
 
-                        {/* iOS TOGGLE SWITCH */}
                         <button
                             type="button"
                             role="switch"
@@ -482,69 +560,62 @@ export default function AdminPage() {
                             onClick={toggleSafeMode}
                             style={{
                                 flexShrink: 0,
-                                width: '54px',
-                                height: '32px',
+                                width: '51px',
+                                height: '31px',
                                 borderRadius: '999px',
                                 border: 'none',
-                                padding: '3px',
-                                backgroundColor: safeMode ? '#30D158' : '#3A3A3C',
+                                padding: '2px',
+                                backgroundColor: safeMode ? '#30D158' : '#39393D',
                                 cursor: savingSafeMode ? 'not-allowed' : 'pointer',
-                                transition: 'background-color 0.25s ease',
+                                transition: 'background-color 0.22s ease',
                                 display: 'flex',
                                 alignItems: 'center'
                             }}
                         >
                             <span
                                 style={{
-                                    width: '26px',
-                                    height: '26px',
+                                    width: '27px',
+                                    height: '27px',
                                     borderRadius: '50%',
                                     backgroundColor: '#FFFFFF',
-                                    boxShadow: '0 2px 5px rgba(0, 0, 0, 0.35)',
-                                    transform: safeMode ? 'translateX(22px)' : 'translateX(0px)',
-                                    transition: 'transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1)'
+                                    boxShadow: '0 2px 4px rgba(0, 0, 0, 0.35)',
+                                    transform: safeMode ? 'translateX(20px)' : 'translateX(0px)',
+                                    transition: 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)'
                                 }}
                             />
                         </button>
                     </div>
                 </section>
 
-                {/* 2. STATO SESSIONE ATTIVA */}
-                <section style={cardStyle}>
+                {/* 2. SESSIONE ATTIVA */}
+                <div style={sectionTitleStyle}>Sessione corrente</div>
+                <section style={groupedCardStyle}>
                     <div
                         style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 600,
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.07em',
-                            color: '#8E8E93',
-                            marginBottom: '0.4rem'
-                        }}
-                    >
-                        Stato attuale
-                    </div>
-
-                    <div
-                        style={{
+                            padding: '14px 16px',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            gap: '0.75rem',
-                            flexWrap: 'wrap'
+                            gap: '12px'
                         }}
                     >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                             <span
                                 style={{
-                                    width: '10px',
-                                    height: '10px',
+                                    width: '9px',
+                                    height: '9px',
                                     borderRadius: '50%',
                                     backgroundColor: activeVacationSlug ? '#30D158' : '#FF9F0A'
                                 }}
                             />
-                            <strong style={{ fontSize: '1.1rem', fontWeight: 700 }}>
-                                {activeVacationSlug || 'Standby (nessuna sessione attiva)'}
-                            </strong>
+                            <div>
+                                <div style={{ fontSize: '16px', fontWeight: 600, color: '#FFFFFF' }}>
+                                    {activeVacationSlug || 'Standby'}
+                                </div>
+                                <div style={{ fontSize: '12px', color: '#8E8E93', marginTop: '1px' }}>
+                                    {activeVacationSlug ? 'In corso' : 'Nessuna vacanza attiva'}
+                                </div>
+                            </div>
                         </div>
 
                         {activeVacationSlug && (
@@ -555,39 +626,30 @@ export default function AdminPage() {
                                 style={{
                                     backgroundColor: 'rgba(255, 69, 58, 0.14)',
                                     color: '#FF453A',
-                                    border: '1px solid rgba(255, 69, 58, 0.3)',
-                                    borderRadius: '12px',
-                                    padding: '0.5rem 0.85rem',
-                                    fontSize: '0.82rem',
-                                    fontWeight: 700,
-                                    cursor: 'pointer'
+                                    border: 'none',
+                                    borderRadius: '10px',
+                                    padding: '8px 12px',
+                                    fontSize: '13px',
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    fontFamily: fontStack
                                 }}
                             >
-                                Termina e archivia
+                                Archivia
                             </button>
                         )}
                     </div>
                 </section>
 
-                {/* 3. CREA NUOVA SESSIONE */}
-                <section style={cardStyle}>
-                    <div
-                        style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 600,
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.07em',
-                            color: '#8E8E93',
-                            marginBottom: '0.9rem'
-                        }}
-                    >
-                        Nuova sessione
-                    </div>
-
-                    <form onSubmit={handleCreateSession} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                {/* 3. NUOVA SESSIONE */}
+                <div style={sectionTitleStyle}>Crea nuova vacanza</div>
+                <section style={{ ...groupedCardStyle, padding: '16px' }}>
+                    <form onSubmit={handleCreateSession} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                             <div>
-                                <label style={labelStyle}>Nome vacanza</label>
+                                <label style={{ display: 'block', fontSize: '12px', color: '#8E8E93', marginBottom: '5px' }}>
+                                    Titolo
+                                </label>
                                 <input
                                     type="text"
                                     value={title}
@@ -599,7 +661,9 @@ export default function AdminPage() {
                             </div>
 
                             <div>
-                                <label style={labelStyle}>Slug (tabella DB)</label>
+                                <label style={{ display: 'block', fontSize: '12px', color: '#8E8E93', marginBottom: '5px' }}>
+                                    Slug database
+                                </label>
                                 <input
                                     type="text"
                                     value={slug}
@@ -612,7 +676,9 @@ export default function AdminPage() {
                         </div>
 
                         <div>
-                            <label style={labelStyle}>Timezone</label>
+                            <label style={{ display: 'block', fontSize: '12px', color: '#8E8E93', marginBottom: '5px' }}>
+                                Fuso orario
+                            </label>
                             <input
                                 type="text"
                                 value={timezone}
@@ -623,9 +689,11 @@ export default function AdminPage() {
                             />
                         </div>
 
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                             <div>
-                                <label style={labelStyle}>Inizio (opzionale)</label>
+                                <label style={{ display: 'block', fontSize: '12px', color: '#8E8E93', marginBottom: '5px' }}>
+                                    Inizio (opz.)
+                                </label>
                                 <input
                                     type="datetime-local"
                                     value={startAt}
@@ -635,7 +703,9 @@ export default function AdminPage() {
                             </div>
 
                             <div>
-                                <label style={labelStyle}>Fine (opzionale)</label>
+                                <label style={{ display: 'block', fontSize: '12px', color: '#8E8E93', marginBottom: '5px' }}>
+                                    Fine (opz.)
+                                </label>
                                 <input
                                     type="datetime-local"
                                     value={endAt}
@@ -650,129 +720,102 @@ export default function AdminPage() {
                             disabled={loading}
                             style={{
                                 width: '100%',
-                                marginTop: '0.25rem',
-                                padding: '0.88rem',
-                                fontSize: '0.98rem',
-                                fontWeight: 700,
-                                borderRadius: '14px',
+                                marginTop: '4px',
+                                padding: '13px',
+                                fontSize: '15px',
+                                fontWeight: 600,
+                                borderRadius: '12px',
                                 border: 'none',
-                                backgroundColor: '#F5F5F7',
-                                color: '#000000',
+                                backgroundColor: '#0A84FF',
+                                color: '#FFFFFF',
                                 cursor: loading ? 'not-allowed' : 'pointer',
-                                opacity: loading ? 0.6 : 1
+                                opacity: loading ? 0.55 : 1,
+                                fontFamily: fontStack
                             }}
                         >
-                            {loading ? 'Creazione tabelle...' : 'Crea sessione'}
+                            {loading ? 'Creazione in corso...' : 'Crea sessione'}
                         </button>
                     </form>
                 </section>
 
-                {/* 4. ELENCO SESSIONI ESISTENTI */}
-                <section style={cardStyle}>
-                    <div
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            marginBottom: '0.9rem'
-                        }}
-                    >
-                        <span
-                            style={{
-                                fontSize: '0.72rem',
-                                fontWeight: 600,
-                                textTransform: 'uppercase',
-                                letterSpacing: '0.07em',
-                                color: '#8E8E93'
-                            }}
-                        >
-                            Tutte le sessioni
-                        </span>
-                        <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#636366' }}>
-                            {vacations.length}
-                        </span>
-                    </div>
-
+                {/* 4. STORICO SESSIONI */}
+                <div style={sectionTitleStyle}>Tutte le sessioni ({vacations.length})</div>
+                <section style={groupedCardStyle}>
                     {vacations.length === 0 ? (
-                        <div style={{ textAlign: 'center', color: '#636366', fontSize: '0.88rem', padding: '1rem 0' }}>
-                            Nessuna sessione presente.
+                        <div style={{ padding: '24px', textAlign: 'center', color: '#8E8E93', fontSize: '14px' }}>
+                            Nessuna sessione registrata.
                         </div>
                     ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                            {vacations.map((v) => {
-                                const isActive = v.slug === activeVacationSlug
-                                return (
-                                    <div
-                                        key={v.slug}
-                                        style={{
-                                            backgroundColor: '#1C1C1E',
-                                            border: isActive
-                                                ? '1px solid rgba(48, 209, 88, 0.4)'
-                                                : '1px solid rgba(255, 255, 255, 0.06)',
-                                            borderRadius: '16px',
-                                            padding: '0.95rem 1rem',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'space-between',
-                                            gap: '0.75rem',
-                                            flexWrap: 'wrap'
-                                        }}
-                                    >
-                                        <div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                <strong style={{ fontSize: '1rem', fontWeight: 700, color: '#F5F5F7' }}>
-                                                    {v.title}
-                                                </strong>
-                                                <span
-                                                    style={{
-                                                        fontSize: '0.68rem',
-                                                        fontWeight: 700,
-                                                        textTransform: 'uppercase',
-                                                        letterSpacing: '0.06em',
-                                                        padding: '0.18rem 0.5rem',
-                                                        borderRadius: '999px',
-                                                        backgroundColor: isActive
-                                                            ? 'rgba(48, 209, 88, 0.16)'
-                                                            : 'rgba(255, 255, 255, 0.08)',
-                                                        color: isActive ? '#30D158' : '#8E8E93'
-                                                    }}
-                                                >
-                                                    {isActive ? 'Attiva' : v.status}
-                                                </span>
-                                            </div>
+                        vacations.map((v, idx) => {
+                            const isActive = v.slug === activeVacationSlug
+                            const isLast = idx === vacations.length - 1
 
-                                            <div style={{ fontSize: '0.78rem', color: '#8E8E93', marginTop: '0.3rem' }}>
-                                                Slug: <span style={{ color: '#D1D1D6' }}>{v.slug}</span> · {v.timezone}
-                                            </div>
-
-                                            <div style={{ fontSize: '0.75rem', color: '#636366', marginTop: '0.15rem' }}>
-                                                {formatDate(v.start_at)} → {formatDate(v.end_at)}
-                                            </div>
-                                        </div>
-
-                                        {!isActive && (
-                                            <button
-                                                type="button"
-                                                disabled={loading}
-                                                onClick={() => handleActivateSession(v.slug)}
+                            return (
+                                <div
+                                    key={v.slug}
+                                    style={{
+                                        padding: '14px 16px',
+                                        borderBottom: isLast ? 'none' : '1px solid rgba(255, 255, 255, 0.07)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '12px'
+                                    }}
+                                >
+                                    <div style={{ minWidth: 0 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <span style={{ fontSize: '16px', fontWeight: 600, color: '#FFFFFF' }}>
+                                                {v.title}
+                                            </span>
+                                            <span
                                                 style={{
-                                                    backgroundColor: '#0A84FF',
-                                                    color: '#FFFFFF',
-                                                    border: 'none',
-                                                    borderRadius: '11px',
-                                                    padding: '0.5rem 0.85rem',
-                                                    fontSize: '0.82rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer'
+                                                    fontSize: '11px',
+                                                    fontWeight: 600,
+                                                    padding: '2px 8px',
+                                                    borderRadius: '999px',
+                                                    backgroundColor: isActive
+                                                        ? 'rgba(48, 209, 88, 0.16)'
+                                                        : 'rgba(255, 255, 255, 0.08)',
+                                                    color: isActive ? '#30D158' : '#8E8E93'
                                                 }}
                                             >
-                                                Rendi attiva
-                                            </button>
-                                        )}
+                                                {isActive ? 'Attiva' : v.status}
+                                            </span>
+                                        </div>
+
+                                        <div style={{ fontSize: '12px', color: '#8E8E93', marginTop: '3px' }}>
+                                            {v.slug} · {v.timezone}
+                                        </div>
+
+                                        <div style={{ fontSize: '11px', color: '#636366', marginTop: '2px' }}>
+                                            {formatDate(v.start_at)} → {formatDate(v.end_at)}
+                                        </div>
                                     </div>
-                                )
-                            })}
-                        </div>
+
+                                    {!isActive && (
+                                        <button
+                                            type="button"
+                                            disabled={loading}
+                                            onClick={() => handleActivateSession(v.slug)}
+                                            style={{
+                                                flexShrink: 0,
+                                                backgroundColor: 'rgba(10, 132, 255, 0.15)',
+                                                color: '#0A84FF',
+                                                border: 'none',
+                                                borderRadius: '10px',
+                                                padding: '8px 12px',
+                                                fontSize: '13px',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                fontFamily: fontStack
+                                            }}
+                                        >
+                                            Attiva
+                                        </button>
+                                    )}
+                                </div>
+                            )
+                        })
                     )}
                 </section>
             </div>

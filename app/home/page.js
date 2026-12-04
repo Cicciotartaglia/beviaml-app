@@ -13,6 +13,9 @@ import {
 export default function HomePage() {
   const router = useRouter()
 
+  const fontStack =
+    '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif'
+
   // ============================================================================
   // STATO UTENTE E SESSIONE
   // ============================================================================
@@ -23,7 +26,7 @@ export default function HomePage() {
   const [vacationTimezone, setVacationTimezone] = useState('Europe/Rome')
 
   // ============================================================================
-  // MENU A TENDINA HEADER (Cambia profilo / Archivio / Admin)
+  // MENU A TENDINA HEADER (Cambia utente / Archivio / Admin)
   // ============================================================================
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -59,12 +62,16 @@ export default function HomePage() {
   const [currentCategory, setCurrentCategory] = useState('')
 
   // ============================================================================
-  // STATO PANNELLO SELEZIONE BEVANDA
+  // STATO INTERAZIONE 1-TAP & SHEET BEVUTA PASSATA
   // ============================================================================
 
-  const [activeDrinkType, setActiveDrinkType] = useState(null) // 'beer' | 'cocktail' | 'shot' | 'mine' | null
-  const [delayHours, setDelayHours] = useState(0) // 0 = Adesso, 1..12 = ore fa
+  const [selectedCategory, setSelectedCategory] = useState('all') // 'all' | 'beer' | 'cocktail' | 'shot'
   const [isSaving, setIsSaving] = useState(false)
+  const [toastInfo, setToastInfo] = useState(null) // { logId, name, emoji }
+
+  // Bottom sheet per bevute pregresse
+  const [pastSheetOpen, setPastSheetOpen] = useState(false)
+  const [pastHoursAgo, setPastHoursAgo] = useState(1)
 
   // ============================================================================
   // 1. VERIFICA SESSIONE ATTIVA E UTENTE LOGGATO
@@ -195,6 +202,13 @@ export default function HomePage() {
 
     return () => clearInterval(interval)
   }, [user, logs, drinks, phrases])
+
+  // Auto-chiusura toast dopo 5 secondi
+  useEffect(() => {
+    if (!toastInfo) return
+    const timer = setTimeout(() => setToastInfo(null), 5000)
+    return () => clearTimeout(timer)
+  }, [toastInfo])
 
   // ============================================================================
   // CALCOLO BAC E GIORNATA 08:00 -> 08:00
@@ -412,23 +426,25 @@ export default function HomePage() {
   }
 
   // ============================================================================
-  // REGISTRAZIONE NUOVA BEVUTA (ANCHE CON RITARDO IN ORE)
+  // REGISTRAZIONE ISTANTANEA 1-TAP (O CON RITARDO DALLO SHEET)
   // ============================================================================
 
-  async function handleLogDrink(drink) {
+  async function handleQuickLog(drink, hoursAgo = 0) {
     if (!user || !sessionTables || isSaving) return
 
     setIsSaving(true)
 
-    const drinkTimestamp = new Date(Date.now() - delayHours * 60 * 60 * 1000).toISOString()
+    const drinkTimestamp = new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString()
 
-    const { error } = await supabase
+    const { data: insertedRow, error } = await supabase
       .from(sessionTables.drinkLogs)
       .insert({
         user_id: user.id,
         drink_id: drink.id,
         created_at: drinkTimestamp
       })
+      .select('id')
+      .single()
 
     if (error) {
       console.error('Errore inserimento drink:', error)
@@ -440,23 +456,28 @@ export default function HomePage() {
     await syncDailyPeak(user, updatedLogs, drinks, sessionTables)
 
     setIsSaving(false)
-    setActiveDrinkType(null)
-    setDelayHours(0)
+    setPastSheetOpen(false)
+    setToastInfo({
+      logId: insertedRow?.id,
+      name: drink.name,
+      emoji: drink.emoji,
+      subtitle: hoursAgo > 0 ? `Registrato (${hoursAgo}h fa)` : 'Registrato ora'
+    })
   }
 
   // ============================================================================
-  // ANNULLA ULTIMA BEVUTA DI OGGI
+  // ANNULLA BEVUTA
   // ============================================================================
 
-  async function handleUndoLastDrink(lastLog) {
-    if (!lastLog || !user || !sessionTables || isSaving) return
+  async function handleUndoDrink(logId) {
+    if (!logId || !user || !sessionTables || isSaving) return
 
     setIsSaving(true)
 
     const { error } = await supabase
       .from(sessionTables.drinkLogs)
       .delete()
-      .eq('id', lastLog.id)
+      .eq('id', logId)
 
     if (error) {
       console.error('Errore eliminazione drink:', error)
@@ -467,6 +488,7 @@ export default function HomePage() {
     const updatedLogs = await refreshLogsAndBac(user, drinks, phrases, sessionTables)
     await syncDailyPeak(user, updatedLogs, drinks, sessionTables)
 
+    setToastInfo(null)
     setIsSaving(false)
   }
 
@@ -481,7 +503,7 @@ export default function HomePage() {
   }
 
   // ============================================================================
-  // DATI DERIVATI PER LA UI
+  // LOADING STATE
   // ============================================================================
 
   if (!sessionResolved || !user) {
@@ -494,14 +516,18 @@ export default function HomePage() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          fontSize: '0.95rem',
-          fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif'
+          fontSize: '15px',
+          fontFamily: fontStack
         }}
       >
         Caricamento...
       </main>
     )
   }
+
+  // ============================================================================
+  // DATI DERIVATI PER LA UI
+  // ============================================================================
 
   const dayStart = getAlcoholDayStart(new Date())
   const todayLogs = logs.filter(
@@ -512,22 +538,15 @@ export default function HomePage() {
     ? drinks.find((d) => String(d.id) === String(lastTodayLog.drink_id))
     : null
 
-  const myDrinks = (() => {
-    const counts = {}
-    for (const l of logs) {
-      counts[l.drink_id] = (counts[l.drink_id] || 0) + 1
-    }
-    return drinks
-      .filter((d) => counts[d.id] > 0)
-      .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0))
-  })()
+  // Ordina mettendo prima i drink più bevuti dall'utente
+  const usageCounts = {}
+  for (const l of logs) {
+    usageCounts[l.drink_id] = (usageCounts[l.drink_id] || 0) + 1
+  }
 
-  const displayedDrinks =
-    activeDrinkType === 'mine'
-      ? myDrinks
-      : activeDrinkType
-        ? drinks.filter((d) => d.category === activeDrinkType)
-        : []
+  const filteredDrinks = drinks
+    .filter((d) => selectedCategory === 'all' || d.category === selectedCategory)
+    .sort((a, b) => (usageCounts[b.id] || 0) - (usageCounts[a.id] || 0))
 
   function formatHourMinute(isoString) {
     return new Date(isoString).toLocaleTimeString('it-IT', {
@@ -542,43 +561,116 @@ export default function HomePage() {
       style={{
         minHeight: '100vh',
         backgroundColor: '#000000',
-        color: '#F5F5F7',
-        padding: '1.4rem 1rem 6rem',
-        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif'
+        color: '#FFFFFF',
+        padding: '18px 16px 96px',
+        fontFamily: fontStack
       }}
     >
       <div style={{ maxWidth: '460px', margin: '0 auto' }}>
         {/* ====================================================================
-            HEADER CON MENU A TENDINA iOS
+            TOAST iOS IN ALTO (FEEDBACK IMMEDIATO + ANNULLA)
+        ==================================================================== */}
+        {toastInfo && (
+          <div
+            style={{
+              position: 'fixed',
+              top: '14px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 'calc(100% - 32px)',
+              maxWidth: '428px',
+              backgroundColor: 'rgba(28, 28, 30, 0.92)',
+              backdropFilter: 'blur(24px)',
+              WebkitBackdropFilter: 'blur(24px)',
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              borderRadius: '999px',
+              padding: '10px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.65)',
+              zIndex: 80
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <span style={{ fontSize: '20px' }}>{toastInfo.emoji}</span>
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    color: '#FFFFFF',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis'
+                  }}
+                >
+                  {toastInfo.name}
+                </div>
+                <div style={{ fontSize: '11px', color: '#30D158', fontWeight: 500 }}>
+                  {toastInfo.subtitle} · {bac.toFixed(2)} g/L
+                </div>
+              </div>
+            </div>
+
+            {toastInfo.logId && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => handleUndoDrink(toastInfo.logId)}
+                style={{
+                  flexShrink: 0,
+                  backgroundColor: 'rgba(255, 69, 58, 0.16)',
+                  color: '#FF453A',
+                  border: 'none',
+                  borderRadius: '999px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontFamily: fontStack
+                }}
+              >
+                Annulla
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* ====================================================================
+            HEADER iOS CON MENU A TENDINA
         ==================================================================== */}
         <header
           style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            marginBottom: '1.25rem',
+            marginBottom: '18px',
+            padding: '0 2px',
             position: 'relative'
           }}
         >
           <div>
             <div
               style={{
-                fontSize: '0.72rem',
+                fontSize: '12px',
                 fontWeight: 600,
                 color: '#8E8E93',
-                letterSpacing: '0.08em',
+                letterSpacing: '0.04em',
                 textTransform: 'uppercase'
               }}
             >
-              Profilo attivo
+              Oggi · {todayLogs.length} {todayLogs.length === 1 ? 'bevuta' : 'bevute'}
             </div>
             <h1
               style={{
-                margin: '0.15rem 0 0',
-                fontSize: '1.85rem',
-                fontWeight: 800,
+                margin: '2px 0 0',
+                fontSize: '30px',
+                fontWeight: 700,
                 letterSpacing: '-0.03em',
-                color: '#F5F5F7'
+                lineHeight: 1.1,
+                color: '#FFFFFF'
               }}
             >
               {user.nickname}
@@ -592,14 +684,14 @@ export default function HomePage() {
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-label="Menu opzioni"
               style={{
-                width: '40px',
-                height: '40px',
+                width: '38px',
+                height: '38px',
                 borderRadius: '50%',
                 backgroundColor: menuOpen ? '#2C2C2E' : '#1C1C1E',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                color: '#F5F5F7',
-                fontSize: '1.1rem',
-                fontWeight: 700,
+                border: '1px solid rgba(255, 255, 255, 0.09)',
+                color: '#FFFFFF',
+                fontSize: '16px',
+                fontWeight: 600,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -614,15 +706,15 @@ export default function HomePage() {
               <div
                 style={{
                   position: 'absolute',
-                  top: '48px',
+                  top: '46px',
                   right: 0,
                   width: '215px',
-                  backgroundColor: 'rgba(28, 28, 30, 0.94)',
-                  backdropFilter: 'blur(20px)',
-                  WebkitBackdropFilter: 'blur(20px)',
+                  backgroundColor: 'rgba(28, 28, 30, 0.92)',
+                  backdropFilter: 'blur(24px)',
+                  WebkitBackdropFilter: 'blur(24px)',
                   border: '1px solid rgba(255, 255, 255, 0.12)',
                   borderRadius: '16px',
-                  boxShadow: '0 16px 40px rgba(0, 0, 0, 0.65)',
+                  boxShadow: '0 18px 44px rgba(0, 0, 0, 0.7)',
                   overflow: 'hidden',
                   zIndex: 60
                 }}
@@ -632,22 +724,23 @@ export default function HomePage() {
                   onClick={handleSwitchProfile}
                   style={{
                     width: '100%',
-                    padding: '0.82rem 1rem',
+                    padding: '13px 16px',
                     backgroundColor: 'transparent',
                     border: 'none',
                     borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-                    color: '#F5F5F7',
-                    fontSize: '0.9rem',
+                    color: '#FFFFFF',
+                    fontSize: '14px',
                     fontWeight: 500,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     cursor: 'pointer',
-                    textAlign: 'left'
+                    textAlign: 'left',
+                    fontFamily: fontStack
                   }}
                 >
                   <span>Cambia utente</span>
-                  <span style={{ color: '#8E8E93' }}>👤</span>
+                  <span style={{ color: '#8E8E93', fontSize: '15px' }}>👤</span>
                 </button>
 
                 <button
@@ -658,22 +751,23 @@ export default function HomePage() {
                   }}
                   style={{
                     width: '100%',
-                    padding: '0.82rem 1rem',
+                    padding: '13px 16px',
                     backgroundColor: 'transparent',
                     border: 'none',
                     borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-                    color: '#F5F5F7',
-                    fontSize: '0.9rem',
+                    color: '#FFFFFF',
+                    fontSize: '14px',
                     fontWeight: 500,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     cursor: 'pointer',
-                    textAlign: 'left'
+                    textAlign: 'left',
+                    fontFamily: fontStack
                   }}
                 >
                   <span>Archivio vacanze</span>
-                  <span style={{ color: '#8E8E93' }}>🗂️</span>
+                  <span style={{ color: '#8E8E93', fontSize: '15px' }}>🗂️</span>
                 </button>
 
                 <button
@@ -684,21 +778,22 @@ export default function HomePage() {
                   }}
                   style={{
                     width: '100%',
-                    padding: '0.82rem 1rem',
+                    padding: '13px 16px',
                     backgroundColor: 'transparent',
                     border: 'none',
                     color: '#0A84FF',
-                    fontSize: '0.9rem',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     cursor: 'pointer',
-                    textAlign: 'left'
+                    textAlign: 'left',
+                    fontFamily: fontStack
                   }}
                 >
                   <span>Pannello Admin</span>
-                  <span>⚙️</span>
+                  <span style={{ fontSize: '15px' }}>⚙️</span>
                 </button>
               </div>
             )}
@@ -706,20 +801,187 @@ export default function HomePage() {
         </header>
 
         {/* ====================================================================
+            REGISTRAZIONE RAPIDA A 1 TAP (AZIONE PRINCIPALE)
+        ==================================================================== */}
+        <section style={{ marginBottom: '22px' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: '10px',
+              padding: '0 2px'
+            }}
+          >
+            <span
+              style={{
+                fontSize: '12px',
+                fontWeight: 600,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                color: '#8E8E93'
+              }}
+            >
+              Tocca per registrare
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPastHoursAgo(1)
+                setPastSheetOpen(true)
+              }}
+              style={{
+                backgroundColor: '#1C1C1E',
+                color: '#0A84FF',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                borderRadius: '999px',
+                padding: '5px 11px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontFamily: fontStack
+              }}
+            >
+              <span>🕒</span>
+              <span>Bevuta passata</span>
+            </button>
+          </div>
+
+          {/* SEGMENTED / FILTER PILLS iOS */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, 1fr)',
+              backgroundColor: '#1C1C1E',
+              borderRadius: '12px',
+              padding: '3px',
+              marginBottom: '12px',
+              border: '1px solid rgba(255, 255, 255, 0.06)'
+            }}
+          >
+            {[
+              { id: 'all', label: 'Tutti' },
+              { id: 'beer', label: 'Birre' },
+              { id: 'cocktail', label: 'Drink' },
+              { id: 'shot', label: 'Shot' }
+            ].map((tab) => {
+              const active = selectedCategory === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(tab.id)}
+                  style={{
+                    padding: '7px 4px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: active ? '#3A3A3C' : 'transparent',
+                    color: active ? '#FFFFFF' : '#8E8E93',
+                    fontSize: '13px',
+                    fontWeight: active ? 600 : 500,
+                    cursor: 'pointer',
+                    transition: 'all 0.18s ease',
+                    fontFamily: fontStack
+                  }}
+                >
+                  {tab.label}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* GRIGLIA PULSANTI 1-TAP */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, 1fr)',
+              gap: '10px'
+            }}
+          >
+            {filteredDrinks.map((drink) => (
+              <button
+                key={drink.id}
+                type="button"
+                disabled={isSaving}
+                onClick={() => handleQuickLog(drink, 0)}
+                style={{
+                  backgroundColor: '#1C1C1E',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: '18px',
+                  padding: '13px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '11px',
+                  cursor: isSaving ? 'not-allowed' : 'pointer',
+                  textAlign: 'left',
+                  opacity: isSaving ? 0.6 : 1,
+                  transition: 'transform 0.15s ease',
+                  fontFamily: fontStack
+                }}
+              >
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '12px',
+                    backgroundColor: '#2C2C2E',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '21px',
+                    flexShrink: 0
+                  }}
+                >
+                  {drink.emoji}
+                </div>
+
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontSize: '14px',
+                      fontWeight: 600,
+                      color: '#FFFFFF',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis'
+                    }}
+                  >
+                    {drink.name}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '12px',
+                      color: '#8E8E93',
+                      marginTop: '2px',
+                      fontVariantNumeric: 'tabular-nums'
+                    }}
+                  >
+                    {drink.volume_ml} ml · {drink.perc_alc}%
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* ====================================================================
             FRASE DINAMICA
         ==================================================================== */}
         {currentPhrase && (
           <div
             style={{
-              backgroundColor: '#111113',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: '18px',
-              padding: '0.85rem 1rem',
-              marginBottom: '1rem',
+              backgroundColor: '#1C1C1E',
+              border: '1px solid rgba(255, 255, 255, 0.07)',
+              borderRadius: '16px',
+              padding: '13px 16px',
+              marginBottom: '16px',
               textAlign: 'center',
-              fontSize: '0.88rem',
+              fontSize: '14px',
               color: '#D1D1D6',
-              fontStyle: 'italic',
               lineHeight: 1.4
             }}
           >
@@ -728,7 +990,7 @@ export default function HomePage() {
         )}
 
         {/* ====================================================================
-            ANTEPRIMA 3 OPZIONI GRAFICHE BAC (A / B / C)
+            LE 3 VARIANTI GRAFICHE BAC (A / B / C)
         ==================================================================== */}
         <BacPreviewShowcase
           bac={bac}
@@ -738,208 +1000,38 @@ export default function HomePage() {
         />
 
         {/* ====================================================================
-            PULSANTIERA CATEGORIE BEVANDE
-        ==================================================================== */}
-        <section style={{ marginBottom: '1rem' }}>
-          <div
-            style={{
-              fontSize: '0.72rem',
-              fontWeight: 600,
-              letterSpacing: '0.08em',
-              textTransform: 'uppercase',
-              color: '#8E8E93',
-              marginBottom: '0.6rem',
-              paddingLeft: '0.2rem'
-            }}
-          >
-            Registra bevuta
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(4, 1fr)',
-              gap: '0.55rem'
-            }}
-          >
-            {[
-              { id: 'beer', label: 'Birra', emoji: '🍺' },
-              { id: 'cocktail', label: 'Drink', emoji: '🍸' },
-              { id: 'shot', label: 'Shot', emoji: '🥃' },
-              { id: 'mine', label: 'I miei', emoji: '⭐' }
-            ].map((btn) => {
-              const isSelected = activeDrinkType === btn.id
-              return (
-                <button
-                  key={btn.id}
-                  type="button"
-                  onClick={() => {
-                    if (isSelected) {
-                      setActiveDrinkType(null)
-                    } else {
-                      setActiveDrinkType(btn.id)
-                      setDelayHours(0)
-                    }
-                  }}
-                  style={{
-                    backgroundColor: isSelected ? '#F5F5F7' : '#111113',
-                    color: isSelected ? '#000000' : '#F5F5F7',
-                    border: isSelected
-                      ? '1px solid #F5F5F7'
-                      : '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: '18px',
-                    padding: '0.9rem 0.4rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    cursor: 'pointer',
-                    fontWeight: 700,
-                    fontSize: '0.82rem'
-                  }}
-                >
-                  <span style={{ fontSize: '1.45rem', lineHeight: 1 }}>{btn.emoji}</span>
-                  <span>{btn.label}</span>
-                </button>
-              )
-            })}
-          </div>
-        </section>
-
-        {/* ====================================================================
-            PANNELLO SELEZIONE DRINK + ORARIO (RITARDO)
-        ==================================================================== */}
-        {activeDrinkType && (
-          <section
-            style={{
-              backgroundColor: '#111113',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              borderRadius: '22px',
-              padding: '1.05rem',
-              marginBottom: '1rem'
-            }}
-          >
-            {/* SELETTORE ORE DI RITARDO */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '0.75rem',
-                paddingBottom: '0.85rem',
-                marginBottom: '0.85rem',
-                borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
-              }}
-            >
-              <span style={{ fontSize: '0.85rem', color: '#D1D1D6', fontWeight: 600 }}>
-                🕒 Quando l’hai bevuto?
-              </span>
-
-              <select
-                value={delayHours}
-                onChange={(e) => setDelayHours(Number(e.target.value))}
-                style={{
-                  backgroundColor: delayHours > 0 ? 'rgba(255, 159, 10, 0.16)' : '#1C1C1E',
-                  color: delayHours > 0 ? '#FFD60A' : '#F5F5F7',
-                  border:
-                    delayHours > 0
-                      ? '1px solid rgba(255, 159, 10, 0.4)'
-                      : '1px solid rgba(255, 255, 255, 0.1)',
-                  borderRadius: '12px',
-                  padding: '0.45rem 0.7rem',
-                  fontSize: '0.84rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  outline: 'none'
-                }}
-              >
-                <option value={0}>Adesso</option>
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((h) => (
-                  <option key={h} value={h}>
-                    {h === 1 ? '1 ora fa' : `${h} ore fa`}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* LISTA BEVANDE */}
-            {displayedDrinks.length > 0 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {displayedDrinks.map((drink) => (
-                  <button
-                    key={drink.id}
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => handleLogDrink(drink)}
-                    style={{
-                      backgroundColor: '#1C1C1E',
-                      color: '#F5F5F7',
-                      border: '1px solid rgba(255, 255, 255, 0.07)',
-                      borderRadius: '14px',
-                      padding: '0.78rem 0.9rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      cursor: isSaving ? 'not-allowed' : 'pointer',
-                      textAlign: 'left'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
-                      <span style={{ fontSize: '1.35rem' }}>{drink.emoji}</span>
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '0.94rem' }}>{drink.name}</div>
-                        <div style={{ fontSize: '0.76rem', color: '#8E8E93' }}>
-                          {drink.volume_ml} ml · {drink.perc_alc}%
-                        </div>
-                      </div>
-                    </div>
-
-                    <span
-                      style={{
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        color: '#0A84FF',
-                        backgroundColor: 'rgba(10, 132, 255, 0.14)',
-                        padding: '0.3rem 0.6rem',
-                        borderRadius: '999px'
-                      }}
-                    >
-                      + Aggiungi
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div style={{ textAlign: 'center', color: '#636366', fontSize: '0.86rem', padding: '1rem 0' }}>
-                Nessuna bevanda trovata in questa categoria.
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* ====================================================================
             ULTIMA BEVUTA DI OGGI
         ==================================================================== */}
         {lastTodayLog && (
           <section
             style={{
-              backgroundColor: '#111113',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: '18px',
-              padding: '0.85rem 1rem',
+              backgroundColor: '#1C1C1E',
+              border: '1px solid rgba(255, 255, 255, 0.07)',
+              borderRadius: '16px',
+              padding: '12px 14px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: '0.75rem'
+              gap: '10px',
+              marginTop: '4px'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <span style={{ fontSize: '1.35rem' }}>{lastTodayDrink?.emoji || '🍹'}</span>
-              <div>
-                <div style={{ fontSize: '0.74rem', color: '#8E8E93' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+              <span style={{ fontSize: '20px' }}>{lastTodayDrink?.emoji || '🍹'}</span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '12px', color: '#8E8E93', fontVariantNumeric: 'tabular-nums' }}>
                   Ultima bevuta · {formatHourMinute(lastTodayLog.created_at)}
                 </div>
-                <div style={{ fontSize: '0.92rem', fontWeight: 700, color: '#F5F5F7' }}>
+                <div
+                  style={{
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    color: '#FFFFFF',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis'
+                  }}
+                >
                   {lastTodayDrink?.name || 'Bevuta'}
                 </div>
               </div>
@@ -948,16 +1040,18 @@ export default function HomePage() {
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => handleUndoLastDrink(lastTodayLog)}
+              onClick={() => handleUndoDrink(lastTodayLog.id)}
               style={{
+                flexShrink: 0,
                 backgroundColor: 'rgba(255, 69, 58, 0.14)',
                 color: '#FF453A',
-                border: '1px solid rgba(255, 69, 58, 0.3)',
+                border: 'none',
                 borderRadius: '10px',
-                padding: '0.42rem 0.7rem',
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                cursor: 'pointer'
+                padding: '7px 12px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                fontFamily: fontStack
               }}
             >
               Annulla
@@ -965,6 +1059,182 @@ export default function HomePage() {
           </section>
         )}
       </div>
+
+      {/* ======================================================================
+          BOTTOM SHEET iOS PER BEVUTA PASSATA (SOLO QUANDO RICHIESTO)
+      ====================================================================== */}
+      {pastSheetOpen && (
+        <div
+          onClick={() => setPastSheetOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.68)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            zIndex: 90,
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              maxHeight: '82vh',
+              backgroundColor: '#1C1C1E',
+              borderTopLeftRadius: '26px',
+              borderTopRightRadius: '26px',
+              borderTop: '1px solid rgba(255, 255, 255, 0.12)',
+              padding: '10px 18px 28px',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '0 -20px 50px rgba(0, 0, 0, 0.8)'
+            }}
+          >
+            {/* Maniglia iOS */}
+            <div
+              style={{
+                width: '36px',
+                height: '5px',
+                borderRadius: '999px',
+                backgroundColor: 'rgba(255, 255, 255, 0.22)',
+                margin: '0 auto 14px'
+              }}
+            />
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: '14px'
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: '19px', fontWeight: 700, letterSpacing: '-0.02em' }}>
+                  Bevuta passata
+                </h2>
+                <p style={{ margin: '2px 0 0', fontSize: '13px', color: '#8E8E93' }}>
+                  Scegli quante ore fa e tocca la bevanda
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPastSheetOpen(false)}
+                style={{
+                  width: '30px',
+                  height: '30px',
+                  borderRadius: '50%',
+                  backgroundColor: '#2C2C2E',
+                  border: 'none',
+                  color: '#8E8E93',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* SELETTORE ORIZZONTALE ORE FA (1h .. 12h) */}
+            <div
+              style={{
+                display: 'flex',
+                gap: '8px',
+                overflowX: 'auto',
+                paddingBottom: '12px',
+                marginBottom: '12px',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
+              }}
+            >
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((h) => {
+                const active = pastHoursAgo === h
+                return (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => setPastHoursAgo(h)}
+                    style={{
+                      flexShrink: 0,
+                      padding: '8px 14px',
+                      borderRadius: '999px',
+                      border: 'none',
+                      backgroundColor: active ? '#0A84FF' : '#2C2C2E',
+                      color: active ? '#FFFFFF' : '#D1D1D6',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      fontVariantNumeric: 'tabular-nums',
+                      fontFamily: fontStack
+                    }}
+                  >
+                    {h}h fa
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* LISTA BEVANDE SCROLLABILE */}
+            <div
+              style={{
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                paddingRight: '2px'
+              }}
+            >
+              {drinks.map((drink) => (
+                <button
+                  key={drink.id}
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => handleQuickLog(drink, pastHoursAgo)}
+                  style={{
+                    backgroundColor: '#2C2C2E',
+                    border: '1px solid rgba(255, 255, 255, 0.06)',
+                    borderRadius: '14px',
+                    padding: '12px 14px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    cursor: isSaving ? 'not-allowed' : 'pointer',
+                    textAlign: 'left',
+                    fontFamily: fontStack
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <span style={{ fontSize: '22px' }}>{drink.emoji}</span>
+                    <div>
+                      <div style={{ fontSize: '15px', fontWeight: 600, color: '#FFFFFF' }}>
+                        {drink.name}
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#8E8E93' }}>
+                        {drink.volume_ml} ml · {drink.perc_alc}%
+                      </div>
+                    </div>
+                  </div>
+
+                  <span
+                    style={{
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      color: '#0A84FF'
+                    }}
+                  >
+                    -{pastHoursAgo}h
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* BARRA DI NAVIGAZIONE IN BASSO */}
       <BottomNav showVacanza={true} />
