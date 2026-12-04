@@ -2,2810 +2,1466 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-
-import {
-    CartesianGrid,
-    Line,
-    LineChart,
-    ResponsiveContainer,
-    Tooltip,
-    XAxis,
-    YAxis
-} from 'recharts'
-
 import { supabase } from '../../lib/supabase'
-import {
-    TABLES,
-    getVacationTables
-} from '../../lib/tableNames'
-import styles from './group.module.css'
+import BottomNav from '../../components/BottomNav'
+import { TABLES, getVacationTables } from '../../lib/tableNames'
 
-/*
-===============================================================================
-PAGINA GRUPPO - V2
-===============================================================================
+const PLAYER_PALETTE = [
+    '#38BDF8',
+    '#F59E0B',
+    '#FB7185',
+    '#34D399',
+    '#A78BFA',
+    '#FBBF24',
+    '#22D3EE',
+    '#F472B6'
+]
 
-Questa pagina rappresenta il riepilogo della GIORNATA corrente del gruppo.
-
-La "giornata" dell'app NON coincide con il giorno solare.
-
-La giornata va:
-
-    dalle 08:00
-    alle 08:00 del giorno successivo
-
-Esempio:
-
-    10 agosto ore 23:00 -> giornata del 10 agosto
-    11 agosto ore 03:00 -> ancora giornata del 10 agosto
-    11 agosto ore 09:00 -> giornata dell'11 agosto
-
-
-OBIETTIVI DELLA V2
--------------------------------------------------------------------------------
-
-1. Mantenere centrale la competizione sui grammi di alcol.
-
-2. Mantenere la classifica Picco BAC.
-
-3. Eliminare il premio "Missile", perché dipende troppo
-   dalla precisione temporale con cui vengono inserite le bevute.
-
-4. Mantenere:
-   - Re della birra
-   - Macchina da cocktail
-
-5. Aggiungere un grafico dell'andamento giornaliero:
-   - asse X = tempo
-   - asse Y = grammi cumulativi
-   - una linea per utente
-
-6. Aggiungere lo storico completo delle bevute della giornata.
-
-7. Permettere di filtrare lo storico per singolo utente.
-
-8. Uniformare graficamente la pagina allo stile della Home V2:
-   - sfondo nero
-   - card quasi nere
-   - bordi sottili
-   - tipografia pulita
-   - colori usati con moderazione
-
-
-IMPORTANTE
--------------------------------------------------------------------------------
-
-Il grafico utilizza l'ORARIO DI INSERIMENTO della bevuta.
-
-Se un utente registra a posteriori più bevute insieme,
-il grafico mostrerà inevitabilmente un salto in quel momento.
-
-Per questo il grafico ha SOLO valore visivo/competitivo.
-
-NON viene utilizzato per:
-- premi
-- calcoli BAC
-- statistiche sull'intensità oraria
-
-===============================================================================
-*/
-
-export default function GroupPage() {
+export default function GruppoPage() {
     const router = useRouter()
 
+    const fontDisplay =
+        '"Space Grotesk", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    const fontMono =
+        '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace'
+
+    // ==========================================================================
+    // STATO SESSIONE & DATI
+    // ==========================================================================
+
     const [sessionTables, setSessionTables] = useState(null)
-    const [sessionResolved, setSessionResolved] = useState(false)
     const [vacationTitle, setVacationTitle] = useState('')
+    const [vacationTimezone, setVacationTimezone] = useState('Europe/Rome')
+    const [ready, setReady] = useState(false)
 
-    // ==========================================================================
-    // STATO DELLA PAGINA
-    // ==========================================================================
-
-    /*
-     * Etichetta della giornata.
-     *
-     * Esempio:
-     *
-     * DOMENICA 2
-     */
-    const [dayLabel, setDayLabel] = useState('')
-
-    /*
-     * Tab attualmente visualizzata:
-     *
-     * alcohol -> grammi di alcol
-     * peak    -> Picco BAC
-     */
-    const [activeTab, setActiveTab] = useState('alcohol')
-
-    /*
-     * Decide se mostrare la classifica completa
-     * oppure solamente:
-     *
-     * - podio
-     * - "Il dispiacere"
-     */
-    const [showFullRanking, setShowFullRanking] = useState(false)
-
-    /*
-     * Filtro utilizzato nello storico delle bevute.
-     *
-     * 'all' -> tutti gli utenti
-     * id    -> singolo utente
-     */
-    const [selectedUserId, setSelectedUserId] = useState('all')
-
-    /*
-     * Dati caricati da Supabase.
-     *
-     * Li manteniamo nello state perché vengono utilizzati
-     * da più sezioni della pagina:
-     *
-     * - classifiche
-     * - grafico
-     * - premi
-     * - storico
-     */
-    const [logs, setLogs] = useState([])
-    const [drinks, setDrinks] = useState([])
     const [users, setUsers] = useState([])
-    const [peaks, setPeaks] = useState([])
+    const [drinks, setDrinks] = useState([])
+    const [allLogs, setAllLogs] = useState([])
+    const [dailyPeaks, setDailyPeaks] = useState([])
 
-    /*
-     * Contatori globali della giornata.
-     */
-    const [counters, setCounters] = useState({
-        beer: 0,
-        cocktail: 0,
-        shot: 0
-    })
-
-    /*
-     * Classifiche.
-     */
-    const [rankingAlcohol, setRankingAlcohol] = useState([])
-    const [rankingPeak, setRankingPeak] = useState([])
-
-    /*
-     * Premi giornalieri rimasti nella V2.
-     */
-    const [beerAward, setBeerAward] = useState(null)
-    const [cocktailAward, setCocktailAward] = useState(null)
+    // Controlli UI mantenendo la stessa struttura
+    const [rankingTab, setRankingTab] = useState('alcohol') // 'alcohol' | 'peak'
+    const [showAllRanking, setShowAllRanking] = useState(false)
+    const [selectedUserFilter, setSelectedUserFilter] = useState('all')
 
     // ==========================================================================
-    // COLORI UTENTI DEL GRAFICO
-    // ==========================================================================
-
-    /*
-     * Palette ispirata ai colori di sistema Apple.
-     *
-     * Ogni utente riceve un colore stabile in base
-     * alla sua posizione nella lista utenti.
-     *
-     * Con 8 partecipanti abbiamo 8 colori distinti.
-     */
-    const USER_COLORS = [
-        '#0A84FF',
-        '#30D158',
-        '#FF9F0A',
-        '#FF453A',
-        '#BF5AF2',
-        '#64D2FF',
-        '#FFD60A',
-        '#FF375F'
-    ]
-
-    // ==========================================================================
-    // GESTIONE GIORNATA 08:00 -> 08:00
-    // ==========================================================================
-
-    /*
-     * Restituisce:
-     *
-     * start -> inizio giornata
-     * end   -> fine giornata
-     */
-    function getDayBounds(now = new Date()) {
-        const current = new Date(now)
-
-        const start = new Date(current)
-
-        start.setHours(
-            8,
-            0,
-            0,
-            0
-        )
-
-        /*
-         * Se sono prima delle 08:00,
-         * appartengo ancora alla giornata precedente.
-         */
-        if (current.getHours() < 8) {
-            start.setDate(
-                start.getDate() - 1
-            )
-        }
-
-        const end = new Date(start)
-
-        end.setDate(
-            end.getDate() + 1
-        )
-
-        return {
-            start,
-            end
-        }
-    }
-
-    /*
-     * Restituisce solamente l'inizio della giornata.
-     *
-     * Serve per cercare il record corretto
-     * nella tabella daily_bac_peaks.
-     */
-    function getDayStart(now = new Date()) {
-        const current = new Date(now)
-
-        const start = new Date(current)
-
-        start.setHours(
-            8,
-            0,
-            0,
-            0
-        )
-
-        if (current.getHours() < 8) {
-            start.setDate(
-                start.getDate() - 1
-            )
-        }
-
-        return start
-    }
-
-    /*
-     * Costruisce l'etichetta leggibile della giornata.
-     */
-    function getDayLabel(now = new Date()) {
-        const current = new Date(now)
-
-        const day = new Date(current)
-
-        day.setHours(
-            8,
-            0,
-            0,
-            0
-        )
-
-        if (current.getHours() < 8) {
-            day.setDate(
-                day.getDate() - 1
-            )
-        }
-
-        const giorni = [
-            'domenica',
-            'lunedì',
-            'martedì',
-            'mercoledì',
-            'giovedì',
-            'venerdì',
-            'sabato'
-        ]
-
-        const giornoSettimana =
-            giorni[day.getDay()]
-
-        const numero =
-            day.getDate()
-
-        return `${giornoSettimana.toUpperCase()} ${numero}`
-    }
-
-    // ==========================================================================
-    // GRAMMI DI ALCOL
-    // ==========================================================================
-
-    /*
-     * Grammi di etanolo contenuti in una bevanda.
-     *
-     * Formula:
-     *
-     * volume ml
-     * × gradazione
-     * × densità etanolo
-     */
-    function gramsOfAlcohol(drink) {
-        return (
-            Number(drink.volume_ml) *
-            (Number(drink.perc_alc) / 100) *
-            0.789
-        )
-    }
-
-    // ==========================================================================
-    // CARICAMENTO LOG DELLA GIORNATA
-    // ==========================================================================
-
-    /*
-     * Recuperiamo i log in ordine CRONOLOGICO crescente.
-     *
-     * Questo è particolarmente utile per costruire il grafico.
-     */
-    async function loadTodayLogs(tables = sessionTables) {
-        if (!tables) {
-            return []
-        }
-
-        const {
-            start,
-            end
-        } = getDayBounds()
-
-        const { data } =
-            await supabase
-                .from(tables.drinkLogs)
-                .select('*')
-                .gte(
-                    'created_at',
-                    start.toISOString()
-                )
-                .lt(
-                    'created_at',
-                    end.toISOString()
-                )
-                .order(
-                    'created_at',
-                    {
-                        ascending: true
-                    }
-                )
-
-        return data || []
-    }
-
-    // ==========================================================================
-    // CONTATORI
-    // ==========================================================================
-
-    function computeCounters(
-        logs,
-        drinks
-    ) {
-        const result = {
-            beer: 0,
-            cocktail: 0,
-            shot: 0
-        }
-
-        for (const log of logs) {
-            const drink =
-                drinks.find(
-                    (d) =>
-                        String(d.id) ===
-                        String(log.drink_id)
-                )
-
-            if (!drink) continue
-
-            if (
-                drink.category ===
-                'beer'
-            ) {
-                result.beer++
-            }
-
-            if (
-                drink.category ===
-                'cocktail'
-            ) {
-                result.cocktail++
-            }
-
-            if (
-                drink.category ===
-                'shot'
-            ) {
-                result.shot++
-            }
-        }
-
-        return result
-    }
-
-    // ==========================================================================
-    // CLASSIFICA GRAMMI
-    // ==========================================================================
-
-    function computeAlcoholRanking(
-        logs,
-        drinks,
-        users
-    ) {
-        const userMap = {}
-
-        /*
-         * Creiamo una voce per ogni utente,
-         * anche se non ha ancora bevuto.
-         */
-        for (const user of users) {
-            userMap[user.id] = {
-                userId: user.id,
-                name: user.nickname,
-                weight:
-                    Number(user.peso_kg),
-
-                totalGrams: 0,
-
-                counts: {
-                    beer: 0,
-                    cocktail: 0,
-                    shot: 0
-                }
-            }
-        }
-
-        for (const log of logs) {
-            const drink =
-                drinks.find(
-                    (d) =>
-                        String(d.id) ===
-                        String(log.drink_id)
-                )
-
-            if (!drink) continue
-
-            const entry =
-                userMap[log.user_id]
-
-            if (!entry) continue
-
-            entry.totalGrams +=
-                gramsOfAlcohol(drink)
-
-            if (
-                drink.category ===
-                'beer'
-            ) {
-                entry.counts.beer++
-            }
-
-            if (
-                drink.category ===
-                'cocktail'
-            ) {
-                entry.counts.cocktail++
-            }
-
-            if (
-                drink.category ===
-                'shot'
-            ) {
-                entry.counts.shot++
-            }
-        }
-
-        /*
-         * Ordinamento:
-         *
-         * 1. più grammi
-         * 2. in caso di parità, utente più leggero
-         */
-        return Object
-            .values(userMap)
-            .sort(
-                (a, b) => {
-                    if (
-                        b.totalGrams !==
-                        a.totalGrams
-                    ) {
-                        return (
-                            b.totalGrams -
-                            a.totalGrams
-                        )
-                    }
-
-                    return (
-                        a.weight -
-                        b.weight
-                    )
-                }
-            )
-    }
-
-    // ==========================================================================
-    // CLASSIFICA PICCO BAC
-    // ==========================================================================
-
-    function computePeakRanking(
-        peaks,
-        users
-    ) {
-        const userMap = {}
-
-        for (const user of users) {
-            userMap[user.id] = {
-                userId:
-                    user.id,
-
-                name:
-                    user.nickname,
-
-                weight:
-                    Number(user.peso_kg),
-
-                peakBac: 0,
-                peakTime: null
-            }
-        }
-
-        for (const peak of peaks) {
-            if (
-                !userMap[
-                peak.user_id
-                ]
-            ) {
-                continue
-            }
-
-            userMap[
-                peak.user_id
-            ] = {
-                ...userMap[
-                peak.user_id
-                ],
-
-                peakBac:
-                    Number(
-                        peak.peak_bac
-                    ),
-
-                peakTime:
-                    peak.peak_time
-            }
-        }
-
-        return Object
-            .values(userMap)
-            .sort(
-                (a, b) => {
-                    if (
-                        b.peakBac !==
-                        a.peakBac
-                    ) {
-                        return (
-                            b.peakBac -
-                            a.peakBac
-                        )
-                    }
-
-                    return (
-                        a.weight -
-                        b.weight
-                    )
-                }
-            )
-    }
-
-    // ==========================================================================
-    // RE DELLA BIRRA
-    // ==========================================================================
-
-    /*
-     * Vince chi ha bevuto più ml totali di birra.
-     */
-    function computeBeerAward(
-        logs,
-        drinks,
-        users
-    ) {
-        const userMap = {}
-
-        for (const user of users) {
-            userMap[user.id] = {
-                userId:
-                    user.id,
-
-                name:
-                    user.nickname,
-
-                weight:
-                    Number(user.peso_kg),
-
-                totalBeerMl: 0
-            }
-        }
-
-        for (const log of logs) {
-            const drink =
-                drinks.find(
-                    (d) =>
-                        String(d.id) ===
-                        String(log.drink_id)
-                )
-
-            if (
-                !drink ||
-                drink.category !==
-                'beer'
-            ) {
-                continue
-            }
-
-            const entry =
-                userMap[
-                log.user_id
-                ]
-
-            if (!entry) continue
-
-            entry.totalBeerMl +=
-                Number(
-                    drink.volume_ml
-                )
-        }
-
-        return Object
-            .values(userMap)
-            .sort(
-                (a, b) => {
-                    if (
-                        b.totalBeerMl !==
-                        a.totalBeerMl
-                    ) {
-                        return (
-                            b.totalBeerMl -
-                            a.totalBeerMl
-                        )
-                    }
-
-                    return (
-                        a.weight -
-                        b.weight
-                    )
-                }
-            )[0] || null
-    }
-
-    // ==========================================================================
-    // MACCHINA DA COCKTAIL
-    // ==========================================================================
-
-    function computeCocktailAward(
-        logs,
-        drinks,
-        users
-    ) {
-        const userMap = {}
-
-        for (const user of users) {
-            userMap[user.id] = {
-                userId:
-                    user.id,
-
-                name:
-                    user.nickname,
-
-                weight:
-                    Number(user.peso_kg),
-
-                cocktailCount: 0
-            }
-        }
-
-        for (const log of logs) {
-            const drink =
-                drinks.find(
-                    (d) =>
-                        String(d.id) ===
-                        String(log.drink_id)
-                )
-
-            if (
-                !drink ||
-                drink.category !==
-                'cocktail'
-            ) {
-                continue
-            }
-
-            const entry =
-                userMap[
-                log.user_id
-                ]
-
-            if (!entry) continue
-
-            entry.cocktailCount++
-        }
-
-        return Object
-            .values(userMap)
-            .sort(
-                (a, b) => {
-                    if (
-                        b.cocktailCount !==
-                        a.cocktailCount
-                    ) {
-                        return (
-                            b.cocktailCount -
-                            a.cocktailCount
-                        )
-                    }
-
-                    return (
-                        a.weight -
-                        b.weight
-                    )
-                }
-            )[0] || null
-    }
-
-    // ==========================================================================
-    // FORMATTAZIONE
-    // ==========================================================================
-
-    function formatTime(
-        timestamp
-    ) {
-        if (!timestamp) {
-            return '—'
-        }
-
-        return new Date(
-            timestamp
-        ).toLocaleTimeString(
-            'it-IT',
-            {
-                hour:
-                    '2-digit',
-
-                minute:
-                    '2-digit'
-            }
-        )
-    }
-
-    /*
-     * Versione usata dall'asse X del grafico.
-     *
-     * Il valore ricevuto è un timestamp numerico.
-     */
-    function formatChartTime(
-        timestamp
-    ) {
-        return new Date(
-            timestamp
-        ).toLocaleTimeString(
-            'it-IT',
-            {
-                hour:
-                    '2-digit',
-
-                minute:
-                    '2-digit'
-            }
-        )
-    }
-
-    function formatLiters(
-        ml
-    ) {
-        return `${(
-            ml / 1000
-        ).toFixed(1)} L`
-    }
-
-    // ==========================================================================
-    // CARICAMENTO INIZIALE
-    // ==========================================================================
-
-    // ==========================================================================
-    // RISOLUZIONE SESSIONE ATTIVA
+    // 1. CARICAMENTO SESSIONE ATTIVA E DATI GRUPPO
     // ==========================================================================
 
     useEffect(() => {
         let cancelled = false
 
-        async function resolveActiveSession() {
-            const {
-                data: config,
-                error
-            } =
-                await supabase
-                    .from(TABLES.appConfig)
-                    .select('text_value')
-                    .eq(
-                        'key',
-                        'active_vacation_slug'
-                    )
-                    .maybeSingle()
-
-            if (cancelled) return
-
-            const slug =
-                config?.text_value
-                    ?.trim()
-
-            if (
-                error ||
-                !slug
-            ) {
-                if (error) {
-                    console.error(
-                        'Errore lettura sessione attiva:',
-                        error
-                    )
+        async function initGroup() {
+            try {
+                const storedUserId = localStorage.getItem('user_id')
+                if (!storedUserId) {
+                    router.replace('/')
+                    return
                 }
 
-                setSessionTables(null)
-                setSessionResolved(true)
-
-                router.replace('/standby')
-
-                return
-            }
-
-            const tables =
-                getVacationTables(slug)
-
-            setSessionTables(tables)
-
-            const {
-                data: vacation
-            } =
-                await supabase
-                    .from('vacations')
-                    .select('title')
-                    .eq(
-                        'slug',
-                        slug
-                    )
+                const { data: cfg, error: cfgErr } = await supabase
+                    .from(TABLES.appConfig)
+                    .select('text_value')
+                    .eq('key', 'active_vacation_slug')
                     .maybeSingle()
 
-            if (cancelled) return
+                if (cancelled) return
 
-            setVacationTitle(
-                vacation?.title ||
-                slug
-            )
+                const activeSlug = (cfg?.text_value || '').trim()
+                if (cfgErr || !activeSlug) {
+                    router.replace('/standby')
+                    return
+                }
 
-            setSessionResolved(true)
+                const tables = getVacationTables(activeSlug)
+                setSessionTables(tables)
+
+                const [
+                    { data: vacMeta },
+                    { data: usersData },
+                    { data: drinksData },
+                    { data: logsData },
+                    { data: peaksData }
+                ] = await Promise.all([
+                    supabase
+                        .from('vacations')
+                        .select('title, timezone')
+                        .eq('slug', activeSlug)
+                        .maybeSingle(),
+                    supabase
+                        .from(tables.users)
+                        .select('*')
+                        .order('id', { ascending: true }),
+                    supabase
+                        .from(TABLES.drinks)
+                        .select('*')
+                        .order('id', { ascending: true }),
+                    supabase
+                        .from(tables.drinkLogs)
+                        .select('*')
+                        .order('created_at', { ascending: false }),
+                    supabase
+                        .from(tables.dailyBacPeaks)
+                        .select('*')
+                ])
+
+                if (cancelled) return
+
+                if (vacMeta?.title) setVacationTitle(vacMeta.title)
+                if (vacMeta?.timezone) setVacationTimezone(vacMeta.timezone)
+
+                setUsers(usersData || [])
+                setDrinks(drinksData || [])
+                setAllLogs(logsData || [])
+                setDailyPeaks(peaksData || [])
+                setReady(true)
+            } catch (err) {
+                console.error('Errore caricamento Gruppo:', err)
+                if (!cancelled) router.replace('/')
+            }
         }
 
-        resolveActiveSession()
-
+        initGroup()
         return () => {
             cancelled = true
         }
     }, [router])
 
-
     // ==========================================================================
-    // CARICAMENTO DATI SESSIONE
+    // 2. FUNZIONI DI CALCOLO (GIORNATA 08:00 -> 08:00, ALCOL, LITRI, BAC)
     // ==========================================================================
 
-    useEffect(() => {
-        if (
-            !sessionResolved ||
-            !sessionTables
-        ) {
-            return
+    function getAlcoholDayStart(referenceDate = new Date()) {
+        const start = new Date(referenceDate)
+        start.setHours(8, 0, 0, 0)
+        if (referenceDate.getHours() < 8) {
+            start.setDate(start.getDate() - 1)
         }
-
-        async function load() {
-            setDayLabel(
-                getDayLabel()
-            )
-
-            // LOG
-
-            const loadedLogs =
-                await loadTodayLogs(
-                    sessionTables
-                )
-
-            // DRINK
-
-            const {
-                data: drinksData
-            } =
-                await supabase
-                    .from(TABLES.drinks)
-                    .select('*')
-
-            // UTENTI DELLA SESSIONE ATTIVA
-
-            const {
-                data: usersData
-            } =
-                await supabase
-                    .from(
-                        sessionTables.users
-                    )
-                    .select('*')
-                    .order(
-                        'id',
-                        {
-                            ascending: true
-                        }
-                    )
-
-            // PICCHI DELLA SESSIONE ATTIVA
-
-            const dayStart =
-                getDayStart()
-                    .toISOString()
-
-            const {
-                data: peaksData
-            } =
-                await supabase
-                    .from(
-                        sessionTables.dailyBacPeaks
-                    )
-                    .select('*')
-                    .eq(
-                        'day_start',
-                        dayStart
-                    )
-
-            const safeDrinks =
-                drinksData || []
-
-            const safeUsers =
-                usersData || []
-
-            const safePeaks =
-                peaksData || []
-
-            setLogs(
-                loadedLogs
-            )
-
-            setDrinks(
-                safeDrinks
-            )
-
-            setUsers(
-                safeUsers
-            )
-
-            setPeaks(
-                safePeaks
-            )
-
-            setCounters(
-                computeCounters(
-                    loadedLogs,
-                    safeDrinks
-                )
-            )
-
-            setRankingAlcohol(
-                computeAlcoholRanking(
-                    loadedLogs,
-                    safeDrinks,
-                    safeUsers
-                )
-            )
-
-            setRankingPeak(
-                computePeakRanking(
-                    safePeaks,
-                    safeUsers
-                )
-            )
-
-            setBeerAward(
-                computeBeerAward(
-                    loadedLogs,
-                    safeDrinks,
-                    safeUsers
-                )
-            )
-
-            setCocktailAward(
-                computeCocktailAward(
-                    loadedLogs,
-                    safeDrinks,
-                    safeUsers
-                )
-            )
-        }
-
-        load()
-
-    }, [
-        sessionResolved,
-        sessionTables
-    ])
-
-    // ==========================================================================
-    // CLASSIFICA ATTIVA
-    // ==========================================================================
-
-    const activeRanking =
-        activeTab ===
-            'alcohol'
-            ? rankingAlcohol
-            : rankingPeak
-
-    /*
-     * Prime tre posizioni.
-     */
-    const podium =
-        useMemo(
-            () =>
-                activeRanking.slice(
-                    0,
-                    3
-                ),
-            [
-                activeRanking
-            ]
-        )
-
-    /*
-     * Ultimo classificato.
-     */
-    const lastPlace =
-        useMemo(
-            () => {
-                if (
-                    activeRanking.length ===
-                    0
-                ) {
-                    return null
-                }
-
-                return activeRanking[
-                    activeRanking.length -
-                    1
-                ]
-            },
-            [
-                activeRanking
-            ]
-        )
-
-    // ==========================================================================
-    // MAPPA UTENTE -> COLORE
-    // ==========================================================================
-
-    /*
-     * Costruiamo una mappa del tipo:
-     *
-     * {
-     *   1: '#0A84FF',
-     *   2: '#30D158',
-     *   ...
-     * }
-     *
-     * In questo modo ogni utente mantiene sempre
-     * lo stesso colore all'interno del grafico.
-     */
-    const userColorMap =
-        useMemo(
-            () => {
-                const result = {}
-
-                users.forEach(
-                    (
-                        user,
-                        index
-                    ) => {
-                        result[
-                            user.id
-                        ] =
-                            USER_COLORS[
-                            index %
-                            USER_COLORS.length
-                            ]
-                    }
-                )
-
-                return result
-            },
-            [
-                users
-            ]
-        )
-
-    // ==========================================================================
-    // COSTRUZIONE DATI GRAFICO
-    // ==========================================================================
-
-    /*
-     * Il grafico mostra i GRAMMI CUMULATIVI.
-     *
-     * Esempio semplificato:
-     *
-     * 20:00 Ciccio beve 20 g
-     *
-     * Ciccio = 20
-     * Stack  = 0
-     *
-     *
-     * 20:30 Stack beve 20 g
-     *
-     * Ciccio = 20
-     * Stack  = 20
-     *
-     *
-     * 21:00 Ciccio beve altri 20 g
-     *
-     * Ciccio = 40
-     * Stack  = 20
-     *
-     *
-     * Ad ogni nuovo log creiamo quindi un punto
-     * contenente il totale aggiornato di TUTTI gli utenti.
-     */
-    const chartData =
-        useMemo(
-            () => {
-                if (
-                    logs.length === 0 ||
-                    users.length === 0
-                ) {
-                    return []
-                }
-
-                /*
-                 * Totale corrente per ogni utente.
-                 */
-                const cumulative = {}
-
-                users.forEach(
-                    (user) => {
-                        cumulative[
-                            user.id
-                        ] = 0
-                    }
-                )
-
-                const result = []
-
-                /*
-                 * Punto iniziale.
-                 *
-                 * Usiamo l'orario della prima bevuta
-                 * con tutti gli utenti ancora a zero.
-                 */
-                const firstTime =
-                    new Date(
-                        logs[0].created_at
-                    ).getTime()
-
-                const startPoint = {
-                    time:
-                        firstTime
-                }
-
-                users.forEach(
-                    (user) => {
-                        startPoint[
-                            `user_${user.id}`
-                        ] = 0
-                    }
-                )
-
-                result.push(
-                    startPoint
-                )
-
-                /*
-                 * I log sono già ordinati cronologicamente.
-                 */
-                for (
-                    const log of logs
-                ) {
-                    const drink =
-                        drinks.find(
-                            (d) =>
-                                String(
-                                    d.id
-                                ) ===
-                                String(
-                                    log.drink_id
-                                )
-                        )
-
-                    if (!drink) {
-                        continue
-                    }
-
-                    /*
-                     * Aggiorniamo il totale dell'utente
-                     * che ha registrato questa bevuta.
-                     */
-                    if (
-                        cumulative[
-                        log.user_id
-                        ] !== undefined
-                    ) {
-                        cumulative[
-                            log.user_id
-                        ] +=
-                            gramsOfAlcohol(
-                                drink
-                            )
-                    }
-
-                    /*
-                     * Creiamo una fotografia completa della classifica
-                     * in questo preciso istante.
-                     */
-                    const point = {
-                        time:
-                            new Date(
-                                log.created_at
-                            ).getTime()
-                    }
-
-                    users.forEach(
-                        (user) => {
-                            point[
-                                `user_${user.id}`
-                            ] =
-                                cumulative[
-                                user.id
-                                ] || 0
-                        }
-                    )
-
-                    result.push(
-                        point
-                    )
-                }
-
-                return result
-            },
-            [
-                logs,
-                drinks,
-                users
-            ]
-        )
-
-    // ==========================================================================
-    // SCALA ASSE X
-    // ==========================================================================
-
-    /*
-     * Non vogliamo visualizzare automaticamente tutte
-     * le 24 ore 08:00 -> 08:00.
-     *
-     * Se la prima bevuta è alle 18:00,
-     * mostrare dieci ore vuote prima sarebbe inutile.
-     *
-     * Aggiungiamo quindi 30 minuti di margine
-     * prima della prima bevuta e dopo l'ultima.
-     */
-    const chartXDomain =
-        useMemo(
-            () => {
-                if (
-                    chartData.length ===
-                    0
-                ) {
-                    return [
-                        0,
-                        1
-                    ]
-                }
-
-                const times =
-                    chartData.map(
-                        (point) =>
-                            point.time
-                    )
-
-                const min =
-                    Math.min(
-                        ...times
-                    )
-
-                const max =
-                    Math.max(
-                        ...times
-                    )
-
-                const THIRTY_MINUTES =
-                    30 *
-                    60 *
-                    1000
-
-                /*
-                 * Se c'è una sola bevuta,
-                 * allarghiamo comunque il grafico.
-                 */
-                if (
-                    min === max
-                ) {
-                    return [
-                        min -
-                        THIRTY_MINUTES,
-                        max +
-                        THIRTY_MINUTES
-                    ]
-                }
-
-                return [
-                    min -
-                    THIRTY_MINUTES,
-                    max +
-                    THIRTY_MINUTES
-                ]
-            },
-            [
-                chartData
-            ]
-        )
-
-
-    // ==========================================================================
-    // TACche ORARIE ASSE X
-    // ==========================================================================
-
-    /*
-     * Genera le etichette dell'asse X a intervalli di un'ora.
-     *
-     * Non utilizziamo gli orari delle singole bevute come etichette,
-     * perché quando ci sono molti drink ravvicinati finirebbero
-     * inevitabilmente per sovrapporsi.
-     *
-     * Esempio:
-     *
-     *   15:00   16:00   17:00   18:00
-     *
-     * Le bevute continuano comunque a essere posizionate
-     * nel loro orario preciso.
-     */
-    const chartXTicks = useMemo(() => {
-        if (chartData.length === 0) {
-            return []
-        }
-
-        const [min, max] = chartXDomain
-
-        /*
-         * Partiamo dalla prima ora intera successiva
-         * all'inizio del grafico.
-         */
-        const firstTick = new Date(min)
-
-        firstTick.setMinutes(0, 0, 0)
-
-        if (firstTick.getTime() < min) {
-            firstTick.setHours(
-                firstTick.getHours() + 1
-            )
-        }
-
-        const ticks = []
-
-        let current =
-            firstTick.getTime()
-
-        const ONE_HOUR =
-            60 * 60 * 1000
-
-        /*
-         * Aggiungiamo una tacca ogni ora
-         * finché restiamo nel dominio del grafico.
-         */
-        while (current <= max) {
-            ticks.push(current)
-
-            current += ONE_HOUR
-        }
-
-        return ticks
-    }, [chartData, chartXDomain])
-
-    // ==========================================================================
-    // SCALA ASSE Y
-    // ==========================================================================
-
-    /*
-     * L'asse Y si adatta automaticamente
-     * alla giornata corrente.
-     *
-     * Arrotondiamo verso l'alto al multiplo di 25 g.
-     *
-     * Esempio:
-     *
-     * leader = 137 g
-     *
-     * asse Y = 150 g
-     *
-     *
-     * Impostiamo comunque un minimo di 50 g
-     * per evitare un grafico troppo "zoomato"
-     * nelle primissime fasi della giornata.
-     */
-    const chartYMax =
-        useMemo(
-            () => {
-                const maxGrams =
-                    rankingAlcohol.reduce(
-                        (
-                            max,
-                            entry
-                        ) =>
-                            Math.max(
-                                max,
-                                entry.totalGrams
-                            ),
-                        0
-                    )
-
-                if (
-                    maxGrams <= 0
-                ) {
-                    return 50
-                }
-
-                return Math.max(
-                    50,
-                    Math.ceil(
-                        maxGrams /
-                        25
-                    ) * 25
-                )
-            },
-            [
-                rankingAlcohol
-            ]
-        )
-
-    // ==========================================================================
-    // TOOLTIP DEL GRAFICO
-    // ==========================================================================
-
-    /*
-     * Tooltip personalizzato mostrato quando si tocca
-     * o si passa sopra un punto del grafico.
-     */
-    function ChartTooltip({
-        active,
-        payload,
-        label
-    }) {
-        if (
-            !active ||
-            !payload ||
-            payload.length ===
-            0
-        ) {
-            return null
-        }
-
-        /*
-         * Ordiniamo gli utenti dal valore più alto
-         * al più basso nel punto temporale selezionato.
-         */
-        const sortedPayload = [
-            ...payload
-        ].sort(
-            (a, b) =>
-                Number(
-                    b.value
-                ) -
-                Number(
-                    a.value
-                )
-        )
-
+        return start
+    }
+
+    function gramsOfAlcohol(drink) {
+        if (!drink) return 0
         return (
-            <div
-                className={
-                    styles.chartTooltip
-                }
-            >
-                <div
-                    className={
-                        styles.chartTooltipTime
-                    }
-                >
-                    {formatChartTime(
-                        label
-                    )}
-                </div>
-
-                {sortedPayload.map(
-                    (item) => (
-                        <div
-                            key={
-                                item.dataKey
-                            }
-                            className={
-                                styles.chartTooltipRow
-                            }
-                        >
-                            <div
-                                className={
-                                    styles.chartTooltipUser
-                                }
-                            >
-                                <span
-                                    className={
-                                        styles.chartTooltipDot
-                                    }
-                                    style={{
-                                        background:
-                                            item.color
-                                    }}
-                                />
-
-                                {
-                                    item.name
-                                }
-                            </div>
-
-                            <strong>
-                                {Math.round(
-                                    Number(
-                                        item.value
-                                    )
-                                )}{' '}
-                                g
-                            </strong>
-                        </div>
-                    )
-                )}
-            </div>
+            Number(drink.volume_ml || 0) *
+            (Number(drink.perc_alc || 0) / 100) *
+            0.789
         )
     }
 
-    // ==========================================================================
-    // STORICO FILTRATO
-    // ==========================================================================
-
-    /*
-     * Nella query i log sono in ordine crescente,
-     * perché servono così al grafico.
-     *
-     * Nello storico vogliamo invece:
-     *
-     * bevuta più recente -> in alto.
-     */
-    const filteredLogs =
-        useMemo(
-            () => {
-                let result = [
-                    ...logs
-                ]
-
-                if (
-                    selectedUserId !==
-                    'all'
-                ) {
-                    result =
-                        result.filter(
-                            (log) =>
-                                String(
-                                    log.user_id
-                                ) ===
-                                String(
-                                    selectedUserId
-                                )
-                        )
-                }
-
-                return result.sort(
-                    (a, b) =>
-                        new Date(
-                            b.created_at
-                        ).getTime() -
-                        new Date(
-                            a.created_at
-                        ).getTime()
-                )
-            },
-            [
-                logs,
-                selectedUserId
-            ]
-        )
-
-    // ==========================================================================
-    // COMPONENTI DI SUPPORTO
-    // ==========================================================================
-
-    /*
-     * Mostra i conteggi delle categorie sotto
-     * una voce della classifica grammi.
-     */
-    function renderCounts(
-        counts
-    ) {
-        return (
-            <div
-                className={
-                    styles.entryCounts
-                }
-            >
-                {counts.beer >
-                    0 && (
-                        <span>
-                            🍺{' '}
-                            {counts.beer}
-                        </span>
-                    )}
-
-                {counts.cocktail >
-                    0 && (
-                        <span>
-                            🍹{' '}
-                            {
-                                counts.cocktail
-                            }
-                        </span>
-                    )}
-
-                {counts.shot >
-                    0 && (
-                        <span>
-                            🥃{' '}
-                            {counts.shot}
-                        </span>
-                    )}
-            </div>
-        )
+    function getWidmarkFactor(userObj) {
+        const weight = Number(userObj?.peso_kg) || 70
+        const height = Number(userObj?.altezza_cm) || 175
+        const bmi = weight / Math.pow(height / 100, 2)
+        return Math.max(0.55, Math.min(0.75, 0.78 - 0.004 * bmi))
     }
 
-    /*
-     * Singola riga del podio grammi.
-     */
-    function renderAlcoholEntry(
-        entry,
-        medal
-    ) {
-        if (!entry) {
-            return null
+    function computeUserTodayPeakBac(userObj, userTodayLogs, drinkMap, dayStart) {
+        const sorted = [...userTodayLogs].sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        )
+        const weight = Number(userObj?.peso_kg) || 70
+        const r = getWidmarkFactor(userObj)
+        const beta = 0.15
+
+        let runningBac = 0
+        let lastTime = null
+        let peak = 0
+
+        for (const log of sorted) {
+            const logTime = new Date(log.created_at).getTime()
+            const drink = drinkMap.get(String(log.drink_id))
+            if (!drink) continue
+
+            if (lastTime !== null) {
+                const elapsedHours = Math.max(0, (logTime - lastTime) / (1000 * 60 * 60))
+                runningBac = Math.max(0, runningBac - beta * elapsedHours)
+            }
+
+            runningBac += gramsOfAlcohol(drink) / (weight * r)
+            lastTime = logTime
+            if (runningBac > peak) peak = runningBac
         }
 
-        return (
-            <div
-                className={
-                    styles.rankingRow
-                }
-            >
-                <div
-                    className={
-                        styles.rankingIdentity
-                    }
-                >
-                    <span
-                        className={
-                            styles.medal
-                        }
-                    >
-                        {medal}
-                    </span>
-
-                    <div>
-                        <div
-                            className={
-                                styles.rankingName
-                            }
-                        >
-                            {entry.name}
-                        </div>
-
-                        {renderCounts(
-                            entry.counts
-                        )}
-                    </div>
-                </div>
-
-                <div
-                    className={
-                        styles.rankingValue
-                    }
-                >
-                    {Math.round(
-                        entry.totalGrams
-                    )}{' '}
-                    g
-                </div>
-            </div>
+        const dbPeakRow = dailyPeaks.find(
+            (p) =>
+                String(p.user_id) === String(userObj.id) &&
+                new Date(p.day_start).getTime() === dayStart.getTime()
         )
+        const dbPeakVal = Number(dbPeakRow?.peak_bac || 0)
+        const computedPeak = Math.round(peak * 100) / 100
+        return Math.max(computedPeak, dbPeakVal)
     }
 
-    /*
-     * Singola riga del podio Picco BAC.
-     */
-    function renderPeakEntry(
-        entry,
-        medal
-    ) {
-        if (!entry) {
-            return null
+    // ==========================================================================
+    // 3. AGGREGAZIONI GIORNALIERE
+    // ==========================================================================
+
+    const computedData = useMemo(() => {
+        const now = new Date()
+        const dayStart = getAlcoholDayStart(now)
+        const nextDayStart = new Date(dayStart)
+        nextDayStart.setDate(nextDayStart.getDate() + 1)
+
+        const drinkMap = new Map()
+        for (const d of drinks) {
+            drinkMap.set(String(d.id), d)
         }
 
-        return (
-            <div
-                className={
-                    styles.rankingRow
+        const todayLogs = allLogs
+            .filter((l) => {
+                const t = new Date(l.created_at).getTime()
+                return t >= dayStart.getTime() && t < nextDayStart.getTime()
+            })
+            .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+
+        // Riepilogo prima riga: Litri di birra, numero cocktail, numero shot
+        let beerMlTotal = 0
+        let cocktailCount = 0
+        let shotCount = 0
+
+        for (const log of todayLogs) {
+            const drink = drinkMap.get(String(log.drink_id))
+            if (!drink) continue
+            if (drink.category === 'beer') {
+                beerMlTotal += Number(drink.volume_ml || 0)
+            } else if (drink.category === 'cocktail') {
+                cocktailCount += 1
+            } else if (drink.category === 'shot') {
+                shotCount += 1
+            }
+        }
+
+        const beerLiters = beerMlTotal / 1000
+
+        // Metriche per ogni utente del gruppo
+        const userStats = users.map((u, idx) => {
+            const uLogs = todayLogs.filter((l) => String(l.user_id) === String(u.id))
+            let alcoholGrams = 0
+            let uBeerCount = 0
+            let uCocktailCount = 0
+            let uShotCount = 0
+            let uBeerMl = 0
+
+            for (const l of uLogs) {
+                const d = drinkMap.get(String(l.drink_id))
+                if (!d) continue
+                alcoholGrams += gramsOfAlcohol(d)
+                if (d.category === 'beer') {
+                    uBeerCount += 1
+                    uBeerMl += Number(d.volume_ml || 0)
+                } else if (d.category === 'cocktail') {
+                    uCocktailCount += 1
+                } else if (d.category === 'shot') {
+                    uShotCount += 1
                 }
+            }
+
+            const peakBac = computeUserTodayPeakBac(u, uLogs, drinkMap, dayStart)
+
+            return {
+                id: u.id,
+                nickname: u.nickname || 'Giocatore',
+                color: PLAYER_PALETTE[idx % PLAYER_PALETTE.length],
+                alcoholGrams: Math.round(alcoholGrams),
+                peakBac: Number(peakBac.toFixed(2)),
+                beerCount: uBeerCount,
+                cocktailCount: uCocktailCount,
+                shotCount: uShotCount,
+                beerLiters: uBeerMl / 1000
+            }
+        })
+
+        // Classifica ordinata in base al tab attivo ('alcohol' oppure 'peak')
+        const sortedRanking = [...userStats].sort((a, b) => {
+            if (rankingTab === 'peak') {
+                return b.peakBac - a.peakBac || b.alcoholGrams - a.alcoholGrams
+            }
+            return b.alcoholGrams - a.alcoholGrams || b.peakBac - a.peakBac
+        })
+
+        // "Il dispiacere": chi ha bevuto di meno nella giornata
+        const displeasure =
+            userStats.length > 1
+                ? [...userStats].sort((a, b) => a.alcoholGrams - b.alcoholGrams)[0]
+                : null
+
+        // Premi giornalieri: Re della birra & Macchina da cocktail
+        const beerKing = [...userStats].sort((a, b) => b.beerLiters - a.beerLiters)[0]
+        const cocktailMachine = [...userStats].sort(
+            (a, b) => b.cocktailCount - a.cocktailCount
+        )[0]
+
+        // Serie temporale grafico "La gara di oggi" (alcol cumulativo in grammi)
+        const ascLogs = [...todayLogs].sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        )
+        const endTimeMs = Math.max(
+            Date.now(),
+            ascLogs.length > 0
+                ? new Date(ascLogs[ascLogs.length - 1].created_at).getTime()
+                : Date.now()
+        )
+        const startTimeMs =
+            ascLogs.length > 0
+                ? Math.min(dayStart.getTime(), new Date(ascLogs[0].created_at).getTime())
+                : now.getTime() - 2 * 3600 * 1000
+
+        const cumulativeByUser = new Map()
+        for (const u of userStats) {
+            cumulativeByUser.set(String(u.id), 0)
+        }
+
+        const pointsByUser = new Map()
+        for (const u of userStats) {
+            pointsByUser.set(String(u.id), [
+                { time: startTimeMs, grams: 0 }
+            ])
+        }
+
+        for (const l of ascLogs) {
+            const uid = String(l.user_id)
+            const d = drinkMap.get(String(l.drink_id))
+            if (!d || !pointsByUser.has(uid)) continue
+
+            const t = new Date(l.created_at).getTime()
+            const nextGrams = (cumulativeByUser.get(uid) || 0) + gramsOfAlcohol(d)
+            cumulativeByUser.set(uid, nextGrams)
+
+            const series = pointsByUser.get(uid)
+            const prevPt = series[series.length - 1]
+            if (prevPt && prevPt.time === t) {
+                prevPt.grams = nextGrams
+            } else {
+                if (prevPt) {
+                    series.push({ time: t, grams: prevPt.grams })
+                }
+                series.push({ time: t, grams: nextGrams })
+            }
+        }
+
+        for (const u of userStats) {
+            const series = pointsByUser.get(String(u.id))
+            const lastPt = series[series.length - 1]
+            if (lastPt && lastPt.time < endTimeMs) {
+                series.push({ time: endTimeMs, grams: lastPt.grams })
+            }
+        }
+
+        const maxGramsChart = Math.max(
+            25,
+            ...Array.from(cumulativeByUser.values()).map((g) => Math.ceil((g + 5) / 25) * 25)
+        )
+
+        return {
+            todayLogs,
+            drinkMap,
+            beerLiters,
+            cocktailCount,
+            shotCount,
+            userStats,
+            sortedRanking,
+            displeasure,
+            beerKing,
+            cocktailMachine,
+            pointsByUser,
+            startTimeMs,
+            endTimeMs,
+            maxGramsChart
+        }
+    }, [users, drinks, allLogs, dailyPeaks, rankingTab])
+
+    // ==========================================================================
+    // FORMATTATORI DATA / ORA
+    // ==========================================================================
+
+    const dayLabel = useMemo(() => {
+        return new Date()
+            .toLocaleDateString('it-IT', {
+                weekday: 'long',
+                day: 'numeric',
+                timeZone: vacationTimezone
+            })
+            .toUpperCase()
+    }, [vacationTimezone])
+
+    function formatHourMinute(isoOrMs) {
+        return new Date(isoOrMs).toLocaleTimeString('it-IT', {
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone: vacationTimezone
+        })
+    }
+
+    function formatLiters(liters) {
+        if (!liters || liters <= 0) return '0.0 L'
+        const fixed = liters.toFixed(2)
+        return `${fixed.endsWith('0') ? liters.toFixed(1) : fixed} L`
+    }
+
+    if (!ready) {
+        return (
+            <main
+                style={{
+                    minHeight: '100vh',
+                    backgroundColor: '#07080B',
+                    color: '#94A3B8',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontFamily: fontMono,
+                    fontSize: '13px',
+                    letterSpacing: '0.08em'
+                }}
             >
-                <div
-                    className={
-                        styles.rankingIdentity
-                    }
-                >
-                    <span
-                        className={
-                            styles.medal
-                        }
-                    >
-                        {medal}
-                    </span>
-
-                    <div>
-                        <div
-                            className={
-                                styles.rankingName
-                            }
-                        >
-                            {entry.name}
-                        </div>
-
-                        <div
-                            className={
-                                styles.rankingSecondary
-                            }
-                        >
-                            Picco alle{' '}
-                            {formatTime(
-                                entry.peakTime
-                            )}
-                        </div>
-                    </div>
-                </div>
-
-                <div
-                    className={
-                        styles.rankingValue
-                    }
-                >
-                    {entry.peakBac.toFixed(
-                        2
-                    )}
-                </div>
-            </div>
+                CARICAMENTO TELEMETRIA GRUPPO...
+            </main>
         )
     }
 
-    // ==========================================================================
-    // INTERFACCIA
-    // ==========================================================================
-    if (
-        !sessionResolved ||
-        !sessionTables
-    ) {
-        return null
+    const visibleRanking = showAllRanking
+        ? computedData.sortedRanking
+        : computedData.sortedRanking.slice(0, 3)
+
+    const filteredChronology = computedData.todayLogs.filter(
+        (l) =>
+            selectedUserFilter === 'all' ||
+            String(l.user_id) === String(selectedUserFilter)
+    )
+
+    const userMap = new Map()
+    for (const u of users) userMap.set(String(u.id), u)
+
+    // Dimensioni SVG grafico
+    const svgW = 540
+    const svgH = 210
+    const padL = 42
+    const padR = 16
+    const padT = 16
+    const padB = 28
+    const plotW = svgW - padL - padR
+    const plotH = svgH - padT - padB
+    const timeSpan = Math.max(1, computedData.endTimeMs - computedData.startTimeMs)
+
+    function toX(ms) {
+        return padL + ((ms - computedData.startTimeMs) / timeSpan) * plotW
     }
+
+    function toY(grams) {
+        return (
+            padT +
+            plotH -
+            (Math.min(grams, computedData.maxGramsChart) / computedData.maxGramsChart) *
+            plotH
+        )
+    }
+
+    const yTicks = [0, 0.33, 0.66, 1].map((ratio) =>
+        Math.round(computedData.maxGramsChart * ratio)
+    )
+
     return (
         <main
-            className={
-                styles.page
-            }
+            style={{
+                minHeight: '100vh',
+                backgroundColor: '#07080B',
+                color: '#F8FAFC',
+                padding: '22px 16px 104px',
+                fontFamily: fontDisplay,
+                backgroundImage:
+                    'radial-gradient(circle at 85% 0%, rgba(245, 158, 11, 0.08), transparent 42%), radial-gradient(circle at 12% 18%, rgba(56, 189, 248, 0.07), transparent 38%)'
+            }}
         >
-            <div
-                className={
-                    styles.container
-                }
-            >
-                {/* ================================================================
-            HEADER
-            ================================================================ */}
-
+            <div style={{ maxWidth: '580px', margin: '0 auto' }}>
+                {/* ====================================================================
+            HEADER GRUPPO
+        ==================================================================== */}
                 <header
-                    className={
-                        styles.header
-                    }
+                    style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        marginBottom: '18px'
+                    }}
                 >
                     <div>
                         <div
-                            className={
-                                styles.eyebrow
-                            }
+                            style={{
+                                fontFamily: fontMono,
+                                fontSize: '11px',
+                                letterSpacing: '0.14em',
+                                textTransform: 'uppercase',
+                                color: '#F59E0B'
+                            }}
                         >
-                            RIEPILOGO GIORNALIERO
+                            RIEPILOGO GIORNALIERO {vacationTitle ? `· ${vacationTitle}` : ''}
                         </div>
-
                         <h1
-                            className={
-                                styles.title
-                            }
+                            style={{
+                                margin: '4px 0 0',
+                                fontSize: '34px',
+                                fontWeight: 700,
+                                letterSpacing: '-0.035em',
+                                lineHeight: 1.05,
+                                color: '#F8FAFC'
+                            }}
                         >
                             Gruppo
                         </h1>
-
                         <div
-                            className={
-                                styles.dayLabel
-                            }
+                            style={{
+                                marginTop: '6px',
+                                fontFamily: fontMono,
+                                fontSize: '12px',
+                                letterSpacing: '0.1em',
+                                color: '#64748B'
+                            }}
                         >
                             {dayLabel}
                         </div>
                     </div>
 
                     <button
-                        className={
-                            styles.homeButton
-                        }
-                        onClick={() =>
-                            router.push(
-                                '/home'
-                            )
-                        }
+                        type="button"
+                        onClick={() => router.push('/home')}
                         aria-label="Torna alla Home"
+                        style={{
+                            width: '42px',
+                            height: '42px',
+                            borderRadius: '12px',
+                            backgroundColor: '#0E1117',
+                            border: '1px solid rgba(148, 163, 184, 0.18)',
+                            color: '#F8FAFC',
+                            fontSize: '18px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            flexShrink: 0
+                        }}
                     >
                         ←
                     </button>
                 </header>
 
-                {/* ================================================================
-            CONTATORI GIORNALIERI
-            ================================================================ */}
-
+                {/* ====================================================================
+            1. PRIMA RIGA: LITRI DI BIRRA · DRINK · SHOT
+        ==================================================================== */}
                 <section
-                    className={
-                        styles.counterCard
-                    }
+                    style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, 1fr)',
+                        backgroundColor: '#0E1117',
+                        border: '1px solid rgba(148, 163, 184, 0.14)',
+                        borderRadius: '16px',
+                        overflow: 'hidden',
+                        marginBottom: '26px'
+                    }}
                 >
+                    {/* LITRI DI BIRRA */}
                     <div
-                        className={
-                            styles.counterItem
-                        }
+                        style={{
+                            padding: '16px 12px',
+                            textAlign: 'center',
+                            borderRight: '1px solid rgba(148, 163, 184, 0.12)',
+                            borderTop: '3px solid #F59E0B'
+                        }}
                     >
-                        <span
-                            className={
-                                styles.counterEmoji
-                            }
+                        <div style={{ fontSize: '20px', lineHeight: 1 }}>🍺</div>
+                        <div
+                            style={{
+                                marginTop: '8px',
+                                fontFamily: fontMono,
+                                fontSize: '21px',
+                                fontWeight: 700,
+                                color: '#F59E0B',
+                                fontVariantNumeric: 'tabular-nums'
+                            }}
                         >
-                            🍺
-                        </span>
-
-                        <div>
-                            <strong>
-                                {
-                                    counters.beer
-                                }
-                            </strong>
-
-                            <span>
-                                Birre
-                            </span>
+                            {formatLiters(computedData.beerLiters)}
+                        </div>
+                        <div
+                            style={{
+                                marginTop: '3px',
+                                fontSize: '11px',
+                                letterSpacing: '0.06em',
+                                textTransform: 'uppercase',
+                                color: '#94A3B8'
+                            }}
+                        >
+                            Litri birra
                         </div>
                     </div>
 
+                    {/* DRINK */}
                     <div
-                        className={
-                            styles.counterDivider
-                        }
-                    />
-
-                    <div
-                        className={
-                            styles.counterItem
-                        }
+                        style={{
+                            padding: '16px 12px',
+                            textAlign: 'center',
+                            borderRight: '1px solid rgba(148, 163, 184, 0.12)',
+                            borderTop: '3px solid #38BDF8'
+                        }}
                     >
-                        <span
-                            className={
-                                styles.counterEmoji
-                            }
+                        <div style={{ fontSize: '20px', lineHeight: 1 }}>🍹</div>
+                        <div
+                            style={{
+                                marginTop: '8px',
+                                fontFamily: fontMono,
+                                fontSize: '21px',
+                                fontWeight: 700,
+                                color: '#F8FAFC',
+                                fontVariantNumeric: 'tabular-nums'
+                            }}
                         >
-                            🍹
-                        </span>
-
-                        <div>
-                            <strong>
-                                {
-                                    counters.cocktail
-                                }
-                            </strong>
-
-                            <span>
-                                Drink
-                            </span>
+                            {computedData.cocktailCount}
+                        </div>
+                        <div
+                            style={{
+                                marginTop: '3px',
+                                fontSize: '11px',
+                                letterSpacing: '0.06em',
+                                textTransform: 'uppercase',
+                                color: '#94A3B8'
+                            }}
+                        >
+                            Drink
                         </div>
                     </div>
 
+                    {/* SHOT */}
                     <div
-                        className={
-                            styles.counterDivider
-                        }
-                    />
-
-                    <div
-                        className={
-                            styles.counterItem
-                        }
+                        style={{
+                            padding: '16px 12px',
+                            textAlign: 'center',
+                            borderTop: '3px solid #FB7185'
+                        }}
                     >
-                        <span
-                            className={
-                                styles.counterEmoji
-                            }
+                        <div style={{ fontSize: '20px', lineHeight: 1 }}>🥃</div>
+                        <div
+                            style={{
+                                marginTop: '8px',
+                                fontFamily: fontMono,
+                                fontSize: '21px',
+                                fontWeight: 700,
+                                color: '#F8FAFC',
+                                fontVariantNumeric: 'tabular-nums'
+                            }}
                         >
-                            🥃
-                        </span>
-
-                        <div>
-                            <strong>
-                                {
-                                    counters.shot
-                                }
-                            </strong>
-
-                            <span>
-                                Shot
-                            </span>
+                            {computedData.shotCount}
+                        </div>
+                        <div
+                            style={{
+                                marginTop: '3px',
+                                fontSize: '11px',
+                                letterSpacing: '0.06em',
+                                textTransform: 'uppercase',
+                                color: '#94A3B8'
+                            }}
+                        >
+                            Shot
                         </div>
                     </div>
                 </section>
 
-                {/* ================================================================
-            CLASSIFICA
-            ================================================================ */}
-
-                <section
-                    className={
-                        styles.section
-                    }
-                >
+                {/* ====================================================================
+            2. CLASSIFICA (ALCOL / PICCO BAC + DISPIACERE)
+        ==================================================================== */}
+                <section style={{ marginBottom: '28px' }}>
                     <div
-                        className={
-                            styles.sectionHeader
-                        }
+                        style={{
+                            fontFamily: fontMono,
+                            fontSize: '11px',
+                            letterSpacing: '0.14em',
+                            textTransform: 'uppercase',
+                            color: '#64748B'
+                        }}
                     >
-                        <div>
-                            <div
-                                className={
-                                    styles.eyebrow
-                                }
-                            >
-                                COMPETIZIONE
-                            </div>
-
-                            <h2
-                                className={
-                                    styles.sectionTitle
-                                }
-                            >
-                                Classifica
-                            </h2>
-                        </div>
+                        COMPETIZIONE
                     </div>
+                    <h2
+                        style={{
+                            margin: '3px 0 12px',
+                            fontSize: '24px',
+                            fontWeight: 700,
+                            letterSpacing: '-0.025em',
+                            color: '#F8FAFC'
+                        }}
+                    >
+                        Classifica
+                    </h2>
 
-                    {/* --------------------------------------------------------------
-              SEGMENTED CONTROL
-              -------------------------------------------------------------- */}
-
+                    {/* SWITCH ALCOL / PICCO BAC */}
                     <div
-                        className={
-                            styles.segmentedControl
-                        }
+                        style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '6px',
+                            backgroundColor: '#0E1117',
+                            border: '1px solid rgba(148, 163, 184, 0.14)',
+                            borderRadius: '12px',
+                            padding: '4px',
+                            marginBottom: '12px'
+                        }}
                     >
                         <button
-                            className={
-                                activeTab ===
-                                    'alcohol'
-                                    ? styles.segmentActive
-                                    : ''
-                            }
-                            onClick={() => {
-                                setActiveTab(
-                                    'alcohol'
-                                )
-
-                                setShowFullRanking(
-                                    false
-                                )
+                            type="button"
+                            onClick={() => setRankingTab('alcohol')}
+                            style={{
+                                padding: '9px 10px',
+                                borderRadius: '9px',
+                                border:
+                                    rankingTab === 'alcohol'
+                                        ? '1px solid rgba(245, 158, 11, 0.45)'
+                                        : '1px solid transparent',
+                                backgroundColor:
+                                    rankingTab === 'alcohol'
+                                        ? 'rgba(245, 158, 11, 0.14)'
+                                        : 'transparent',
+                                color: rankingTab === 'alcohol' ? '#FBBF24' : '#94A3B8',
+                                fontFamily: fontDisplay,
+                                fontSize: '13px',
+                                fontWeight: 600,
+                                cursor: 'pointer'
                             }}
                         >
                             Alcol
                         </button>
 
                         <button
-                            className={
-                                activeTab ===
-                                    'peak'
-                                    ? styles.segmentActive
-                                    : ''
-                            }
-                            onClick={() => {
-                                setActiveTab(
-                                    'peak'
-                                )
-
-                                setShowFullRanking(
-                                    false
-                                )
+                            type="button"
+                            onClick={() => setRankingTab('peak')}
+                            style={{
+                                padding: '9px 10px',
+                                borderRadius: '9px',
+                                border:
+                                    rankingTab === 'peak'
+                                        ? '1px solid rgba(56, 189, 248, 0.45)'
+                                        : '1px solid transparent',
+                                backgroundColor:
+                                    rankingTab === 'peak'
+                                        ? 'rgba(56, 189, 248, 0.14)'
+                                        : 'transparent',
+                                color: rankingTab === 'peak' ? '#38BDF8' : '#94A3B8',
+                                fontFamily: fontDisplay,
+                                fontSize: '13px',
+                                fontWeight: 600,
+                                cursor: 'pointer'
                             }}
                         >
                             Picco BAC
                         </button>
                     </div>
 
-                    {/* --------------------------------------------------------------
-              PODIO
-              -------------------------------------------------------------- */}
-
+                    {/* RIGHE CLASSIFICA */}
                     <div
-                        className={
-                            styles.rankingCard
-                        }
+                        style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px'
+                        }}
                     >
-                        {activeTab ===
-                            'alcohol' ? (
-                            <>
-                                {renderAlcoholEntry(
-                                    podium[0],
-                                    '🥇'
-                                )}
+                        {visibleRanking.map((row, idx) => {
+                            const rank = idx + 1
+                            const badgeColor =
+                                rank === 1
+                                    ? '#F59E0B'
+                                    : rank === 2
+                                        ? '#CBD5E1'
+                                        : rank === 3
+                                            ? '#D97706'
+                                            : '#475569'
 
-                                {renderAlcoholEntry(
-                                    podium[1],
-                                    '🥈'
-                                )}
+                            const valueText =
+                                rankingTab === 'peak'
+                                    ? `${row.peakBac.toFixed(2)} g/L`
+                                    : `${row.alcoholGrams} g`
 
-                                {renderAlcoholEntry(
-                                    podium[2],
-                                    '🥉'
-                                )}
-                            </>
-                        ) : (
-                            <>
-                                {renderPeakEntry(
-                                    podium[0],
-                                    '🥇'
-                                )}
+                            return (
+                                <div
+                                    key={row.id}
+                                    style={{
+                                        backgroundColor: '#0E1117',
+                                        border:
+                                            rank === 1
+                                                ? '1px solid rgba(245, 158, 11, 0.35)'
+                                                : '1px solid rgba(148, 163, 184, 0.12)',
+                                        borderLeft: `4px solid ${row.color}`,
+                                        borderRadius: '14px',
+                                        padding: '13px 16px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '12px'
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '12px',
+                                            minWidth: 0
+                                        }}
+                                    >
+                                        <span
+                                            style={{
+                                                fontFamily: fontMono,
+                                                fontSize: '13px',
+                                                fontWeight: 700,
+                                                color: badgeColor,
+                                                minWidth: '24px'
+                                            }}
+                                        >
+                                            #{rank}
+                                        </span>
 
-                                {renderPeakEntry(
-                                    podium[1],
-                                    '🥈'
-                                )}
+                                        <div style={{ minWidth: 0 }}>
+                                            <div
+                                                style={{
+                                                    fontSize: '16px',
+                                                    fontWeight: 700,
+                                                    color: '#F8FAFC',
+                                                    whiteSpace: 'nowrap',
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis'
+                                                }}
+                                            >
+                                                {row.nickname}
+                                            </div>
+                                            <div
+                                                style={{
+                                                    marginTop: '3px',
+                                                    fontFamily: fontMono,
+                                                    fontSize: '11px',
+                                                    color: '#94A3B8',
+                                                    display: 'flex',
+                                                    gap: '10px',
+                                                    flexWrap: 'wrap'
+                                                }}
+                                            >
+                                                {row.beerCount > 0 && <span>🍺 {row.beerCount}</span>}
+                                                {row.cocktailCount > 0 && <span>🍹 {row.cocktailCount}</span>}
+                                                {row.shotCount > 0 && <span>🥃 {row.shotCount}</span>}
+                                                {row.beerCount === 0 &&
+                                                    row.cocktailCount === 0 &&
+                                                    row.shotCount === 0 && <span>0 bevute</span>}
+                                            </div>
+                                        </div>
+                                    </div>
 
-                                {renderPeakEntry(
-                                    podium[2],
-                                    '🥉'
-                                )}
-                            </>
-                        )}
+                                    <div
+                                        style={{
+                                            fontFamily: fontMono,
+                                            fontSize: '20px',
+                                            fontWeight: 700,
+                                            color:
+                                                rankingTab === 'peak' ? '#38BDF8' : '#F8FAFC',
+                                            fontVariantNumeric: 'tabular-nums',
+                                            flexShrink: 0
+                                        }}
+                                    >
+                                        {valueText}
+                                    </div>
+                                </div>
+                            )
+                        })}
                     </div>
 
-                    {/* --------------------------------------------------------------
-              IL DISPIACERE
-              -------------------------------------------------------------- */}
-
-                    {lastPlace && (
+                    {/* IL DISPIACERE */}
+                    {computedData.displeasure && (
                         <div
-                            className={
-                                styles.lastPlaceCard
-                            }
+                            style={{
+                                marginTop: '10px',
+                                backgroundColor: 'rgba(15, 23, 42, 0.72)',
+                                border: '1px dashed rgba(148, 163, 184, 0.24)',
+                                borderRadius: '14px',
+                                padding: '12px 16px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '12px'
+                            }}
                         >
                             <div>
                                 <div
-                                    className={
-                                        styles.lastPlaceLabel
-                                    }
+                                    style={{
+                                        fontFamily: fontMono,
+                                        fontSize: '10px',
+                                        letterSpacing: '0.14em',
+                                        textTransform: 'uppercase',
+                                        color: '#64748B'
+                                    }}
                                 >
                                     IL DISPIACERE
                                 </div>
-
-                                <strong>
-                                    {
-                                        lastPlace.name
-                                    }
-                                </strong>
+                                <div
+                                    style={{
+                                        marginTop: '2px',
+                                        fontSize: '15px',
+                                        fontWeight: 600,
+                                        color: '#CBD5E1'
+                                    }}
+                                >
+                                    {computedData.displeasure.nickname}
+                                </div>
                             </div>
 
                             <div
-                                className={
-                                    styles.lastPlaceValue
-                                }
+                                style={{
+                                    fontFamily: fontMono,
+                                    fontSize: '15px',
+                                    fontWeight: 700,
+                                    color: '#64748B',
+                                    fontVariantNumeric: 'tabular-nums'
+                                }}
                             >
-                                {activeTab ===
-                                    'alcohol'
-                                    ? `${Math.round(
-                                        lastPlace.totalGrams
-                                    )} g`
-                                    : lastPlace.peakBac.toFixed(
-                                        2
-                                    )}
+                                {rankingTab === 'peak'
+                                    ? `${computedData.displeasure.peakBac.toFixed(2)} g/L`
+                                    : `${computedData.displeasure.alcoholGrams} g`}
                             </div>
                         </div>
                     )}
 
-                    {/* --------------------------------------------------------------
-              CLASSIFICA COMPLETA
-              -------------------------------------------------------------- */}
-
-                    <button
-                        className={
-                            styles.secondaryButton
-                        }
-                        onClick={() =>
-                            setShowFullRanking(
-                                (prev) =>
-                                    !prev
-                            )
-                        }
-                    >
-                        {showFullRanking
-                            ? 'Nascondi classifica completa'
-                            : 'Vedi classifica completa'}
-                    </button>
-
-                    {showFullRanking && (
-                        <div
-                            className={
-                                styles.fullRanking
-                            }
+                    {/* VEDI CLASSIFICA COMPLETA */}
+                    {computedData.sortedRanking.length > 3 && (
+                        <button
+                            type="button"
+                            onClick={() => setShowAllRanking((prev) => !prev)}
+                            style={{
+                                width: '100%',
+                                marginTop: '10px',
+                                padding: '11px',
+                                borderRadius: '12px',
+                                backgroundColor: '#0E1117',
+                                border: '1px solid rgba(148, 163, 184, 0.16)',
+                                color: '#CBD5E1',
+                                fontFamily: fontMono,
+                                fontSize: '12px',
+                                letterSpacing: '0.06em',
+                                cursor: 'pointer'
+                            }}
                         >
-                            {activeRanking.map(
-                                (
-                                    entry,
-                                    index
-                                ) => (
-                                    <div
-                                        key={
-                                            entry.userId
-                                        }
-                                        className={
-                                            styles.fullRankingRow
-                                        }
-                                    >
-                                        <div
-                                            className={
-                                                styles.fullRankingLeft
-                                            }
-                                        >
-                                            <span
-                                                className={
-                                                    styles.rankNumber
-                                                }
-                                            >
-                                                {index +
-                                                    1}
-                                            </span>
-
-                                            <div>
-                                                <strong>
-                                                    {
-                                                        entry.name
-                                                    }
-                                                </strong>
-
-                                                {activeTab ===
-                                                    'alcohol' &&
-                                                    renderCounts(
-                                                        entry.counts
-                                                    )}
-
-                                                {activeTab ===
-                                                    'peak' && (
-                                                        <div
-                                                            className={
-                                                                styles.rankingSecondary
-                                                            }
-                                                        >
-                                                            Picco alle{' '}
-                                                            {formatTime(
-                                                                entry.peakTime
-                                                            )}
-                                                        </div>
-                                                    )}
-                                            </div>
-                                        </div>
-
-                                        <strong
-                                            className={
-                                                styles.fullRankingValue
-                                            }
-                                        >
-                                            {activeTab ===
-                                                'alcohol'
-                                                ? `${Math.round(
-                                                    entry.totalGrams
-                                                )} g`
-                                                : entry.peakBac.toFixed(
-                                                    2
-                                                )}
-                                        </strong>
-                                    </div>
-                                )
-                            )}
-                        </div>
+                            {showAllRanking
+                                ? 'Nascondi classifica completa'
+                                : 'Vedi classifica completa'}
+                        </button>
                     )}
                 </section>
 
-                {/* ================================================================
-            GRAFICO
-            ================================================================ */}
-
-                <section
-                    className={
-                        styles.section
-                    }
-                >
+                {/* ====================================================================
+            3. GRAFICO: LA GARA DI OGGI
+        ==================================================================== */}
+                <section style={{ marginBottom: '28px' }}>
                     <div
-                        className={
-                            styles.sectionHeader
-                        }
+                        style={{
+                            fontFamily: fontMono,
+                            fontSize: '11px',
+                            letterSpacing: '0.14em',
+                            textTransform: 'uppercase',
+                            color: '#64748B'
+                        }}
                     >
-                        <div>
-                            <div
-                                className={
-                                    styles.eyebrow
-                                }
-                            >
-                                ANDAMENTO
-                            </div>
-
-                            <h2
-                                className={
-                                    styles.sectionTitle
-                                }
-                            >
-                                La gara di oggi
-                            </h2>
-                        </div>
+                        ANDAMENTO
                     </div>
+                    <h2
+                        style={{
+                            margin: '3px 0 12px',
+                            fontSize: '24px',
+                            fontWeight: 700,
+                            letterSpacing: '-0.025em',
+                            color: '#F8FAFC'
+                        }}
+                    >
+                        La gara di oggi
+                    </h2>
 
                     <div
-                        className={
-                            styles.chartCard
-                        }
+                        style={{
+                            backgroundColor: '#0E1117',
+                            border: '1px solid rgba(148, 163, 184, 0.14)',
+                            borderRadius: '16px',
+                            padding: '14px 12px 12px'
+                        }}
                     >
-                        {chartData.length >
-                            1 ? (
-                            <>
-                                <div
-                                    className={
-                                        styles.chartWrapper
-                                    }
-                                >
-                                    <ResponsiveContainer
-                                        width="100%"
-                                        height="100%"
-                                    >
-                                        <LineChart
-                                            data={
-                                                chartData
-                                            }
-                                            margin={{
-                                                top: 12,
-                                                right: 8,
-                                                bottom: 4,
-                                                left: -12
-                                            }}
+                        <svg
+                            viewBox={`0 0 ${svgW} ${svgH}`}
+                            style={{ width: '100%', height: 'auto', display: 'block' }}
+                        >
+                            {/* Griglia orizzontale ed etichette Y */}
+                            {yTicks.map((tickVal) => {
+                                const yPos = toY(tickVal)
+                                return (
+                                    <g key={tickVal}>
+                                        <line
+                                            x1={padL}
+                                            y1={yPos}
+                                            x2={svgW - padR}
+                                            y2={yPos}
+                                            stroke="rgba(148, 163, 184, 0.12)"
+                                            strokeDasharray="3 3"
+                                        />
+                                        <text
+                                            x={padL - 8}
+                                            y={yPos + 4}
+                                            textAnchor="end"
+                                            fill="#64748B"
+                                            fontSize="10"
+                                            fontFamily={fontMono}
                                         >
-                                            <CartesianGrid
-                                                stroke="#1d1d20"
-                                                strokeDasharray="3 3"
-                                                vertical={
-                                                    false
-                                                }
-                                            />
+                                            {tickVal}g
+                                        </text>
+                                    </g>
+                                )
+                            })}
 
-                                            <XAxis
-                                                type="number"
-                                                dataKey="time"
-                                                domain={chartXDomain}
-                                                scale="time"
+                            {/* Linee partecipanti */}
+                            {computedData.userStats.map((u) => {
+                                const pts = computedData.pointsByUser.get(String(u.id)) || []
+                                if (pts.length < 2) return null
+                                const dAttr = pts
+                                    .map(
+                                        (pt, i) =>
+                                            `${i === 0 ? 'M' : 'L'} ${toX(pt.time).toFixed(1)} ${toY(
+                                                pt.grams
+                                            ).toFixed(1)}`
+                                    )
+                                    .join(' ')
 
-                                                /*
-                                                 * Mostriamo solamente le ore intere generate
-                                                 * da chartXTicks.
-                                                 */
-                                                ticks={chartXTicks}
+                                return (
+                                    <path
+                                        key={u.id}
+                                        d={dAttr}
+                                        fill="none"
+                                        stroke={u.color}
+                                        strokeWidth="2.5"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                    />
+                                )
+                            })}
 
-                                                tickFormatter={formatChartTime}
+                            {/* Etichette asse X */}
+                            <text
+                                x={padL}
+                                y={svgH - 6}
+                                textAnchor="start"
+                                fill="#64748B"
+                                fontSize="10"
+                                fontFamily={fontMono}
+                            >
+                                {formatHourMinute(computedData.startTimeMs)}
+                            </text>
+                            <text
+                                x={padL + plotW / 2}
+                                y={svgH - 6}
+                                textAnchor="middle"
+                                fill="#64748B"
+                                fontSize="10"
+                                fontFamily={fontMono}
+                            >
+                                {formatHourMinute(
+                                    computedData.startTimeMs + timeSpan / 2
+                                )}
+                            </text>
+                            <text
+                                x={svgW - padR}
+                                y={svgH - 6}
+                                textAnchor="end"
+                                fill="#64748B"
+                                fontSize="10"
+                                fontFamily={fontMono}
+                            >
+                                {formatHourMinute(computedData.endTimeMs)}
+                            </text>
+                        </svg>
 
-                                                tick={{
-                                                    fill: '#8e8e93',
-                                                    fontSize: 11
-                                                }}
-
-                                                axisLine={false}
-                                                tickLine={false}
-
-                                                /*
-                                                 * Forziamo Recharts a mostrare le tacche che abbiamo scelto.
-                                                 */
-                                                interval={0}
-                                            />
-
-                                            <YAxis
-                                                domain={[
-                                                    0,
-                                                    chartYMax
-                                                ]}
-                                                tickFormatter={(
-                                                    value
-                                                ) =>
-                                                    `${Math.round(
-                                                        value
-                                                    )}g`
-                                                }
-                                                tick={{
-                                                    fill:
-                                                        '#8e8e93',
-                                                    fontSize: 11
-                                                }}
-                                                axisLine={
-                                                    false
-                                                }
-                                                tickLine={
-                                                    false
-                                                }
-                                                width={
-                                                    48
-                                                }
-                                            />
-
-                                            <Tooltip
-                                                content={
-                                                    <ChartTooltip />
-                                                }
-                                                cursor={{
-                                                    stroke:
-                                                        '#48484a',
-                                                    strokeWidth:
-                                                        1
-                                                }}
-                                            />
-
-                                            {users.map(
-                                                (user) => (
-                                                    <Line
-                                                        key={user.id}
-
-                                                        /*
-                                                         * "monotone" crea una linea curva e morbida
-                                                         * tra i vari punti.
-                                                         *
-                                                         * È lo stesso stile utilizzato nel grafico
-                                                         * complessivo della pagina Vacanza.
-                                                         */
-                                                        type="monotone"
-
-                                                        dataKey={`user_${user.id}`}
-                                                        name={user.nickname}
-
-                                                        stroke={userColorMap[user.id]}
-
-                                                        /*
-                                                         * Linea leggermente più spessa
-                                                         * per migliorarne la leggibilità.
-                                                         */
-                                                        strokeWidth={1.8}
-                                                        strokeOpacity={0.85}
-
-                                                        /*
-                                                         * Mostriamo un piccolo punto in corrispondenza
-                                                         * di ogni variazione del totale.
-                                                         *
-                                                         * Questo permette di capire dove è stata
-                                                         * effettivamente registrata una nuova bevuta.
-                                                         */
-                                                        dot={false}
-
-                                                        /*
-                                                         * Quando si passa sopra / si tocca il punto
-                                                         * diventa più grande.
-                                                         */
-                                                        activeDot={{
-                                                            r: 5
-                                                        }}
-
-                                                        /*
-                                                         * Evitiamo animazioni al caricamento.
-                                                         */
-                                                        isAnimationActive={false}
-                                                    />
-                                                )
-                                            )}
-                                        </LineChart>
-                                    </ResponsiveContainer>
-                                </div>
-
-                                {/* ----------------------------------------------------------
-                    LEGENDA UTENTI
-                    ---------------------------------------------------------- */}
-
+                        {/* Legenda giocatori */}
+                        <div
+                            style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                gap: '14px',
+                                marginTop: '10px',
+                                paddingTop: '10px',
+                                borderTop: '1px solid rgba(148, 163, 184, 0.1)'
+                            }}
+                        >
+                            {computedData.userStats.map((u) => (
                                 <div
-                                    className={
-                                        styles.chartLegend
-                                    }
+                                    key={u.id}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        fontFamily: fontMono,
+                                        fontSize: '11px',
+                                        color: '#CBD5E1'
+                                    }}
                                 >
-                                    {users.map(
-                                        (user) => (
-                                            <div
-                                                key={
-                                                    user.id
-                                                }
-                                                className={
-                                                    styles.chartLegendItem
-                                                }
-                                            >
-                                                <span
-                                                    className={
-                                                        styles.chartLegendDot
-                                                    }
-                                                    style={{
-                                                        background:
-                                                            userColorMap[
-                                                            user.id
-                                                            ]
-                                                    }}
-                                                />
-
-                                                {
-                                                    user.nickname
-                                                }
-                                            </div>
-                                        )
-                                    )}
+                                    <span
+                                        style={{
+                                            width: '8px',
+                                            height: '8px',
+                                            borderRadius: '2px',
+                                            backgroundColor: u.color
+                                        }}
+                                    />
+                                    <span>{u.nickname}</span>
                                 </div>
-                            </>
-                        ) : (
-                            <div
-                                className={
-                                    styles.emptyState
-                                }
-                            >
-                                Il grafico comparirà dopo le prime bevute della giornata.
-                            </div>
-                        )}
-                    </div>
-                </section>
-
-                {/* ================================================================
-            PREMI
-            ================================================================ */}
-
-                <section
-                    className={
-                        styles.section
-                    }
-                >
-                    <div
-                        className={
-                            styles.sectionHeader
-                        }
-                    >
-                        <div>
-                            <div
-                                className={
-                                    styles.eyebrow
-                                }
-                            >
-                                PREMI GIORNALIERI
-                            </div>
-
-                            <h2
-                                className={
-                                    styles.sectionTitle
-                                }
-                            >
-                                Premi
-                            </h2>
+                            ))}
                         </div>
                     </div>
+                </section>
+
+                {/* ====================================================================
+            4. PREMI GIORNALIERI
+        ==================================================================== */}
+                <section style={{ marginBottom: '28px' }}>
+                    <div
+                        style={{
+                            fontFamily: fontMono,
+                            fontSize: '11px',
+                            letterSpacing: '0.14em',
+                            textTransform: 'uppercase',
+                            color: '#64748B'
+                        }}
+                    >
+                        PREMI GIORNALIERI
+                    </div>
+                    <h2
+                        style={{
+                            margin: '3px 0 12px',
+                            fontSize: '24px',
+                            fontWeight: 700,
+                            letterSpacing: '-0.025em',
+                            color: '#F8FAFC'
+                        }}
+                    >
+                        Premi
+                    </h2>
 
                     <div
-                        className={
-                            styles.awardsGrid
-                        }
+                        style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '10px'
+                        }}
                     >
-                        {beerAward && (
+                        {/* RE DELLA BIRRA */}
+                        <div
+                            style={{
+                                backgroundColor: '#0E1117',
+                                border: '1px solid rgba(245, 158, 11, 0.24)',
+                                borderRadius: '16px',
+                                padding: '15px'
+                            }}
+                        >
+                            <div style={{ fontSize: '20px' }}>🍺</div>
                             <div
-                                className={
-                                    styles.awardCard
-                                }
+                                style={{
+                                    marginTop: '8px',
+                                    fontFamily: fontMono,
+                                    fontSize: '11px',
+                                    color: '#94A3B8'
+                                }}
                             >
-                                <span
-                                    className={
-                                        styles.awardEmoji
-                                    }
-                                >
-                                    🍺
-                                </span>
-
-                                <div
-                                    className={
-                                        styles.awardLabel
-                                    }
-                                >
-                                    Re della birra
-                                </div>
-
-                                <strong
-                                    className={
-                                        styles.awardName
-                                    }
-                                >
-                                    {
-                                        beerAward.name
-                                    }
-                                </strong>
-
-                                <div
-                                    className={
-                                        styles.awardValue
-                                    }
-                                >
-                                    {formatLiters(
-                                        beerAward.totalBeerMl
-                                    )}
-                                </div>
+                                Re della birra
                             </div>
-                        )}
-
-                        {cocktailAward && (
                             <div
-                                className={
-                                    styles.awardCard
-                                }
+                                style={{
+                                    marginTop: '3px',
+                                    fontSize: '17px',
+                                    fontWeight: 700,
+                                    color: '#F8FAFC'
+                                }}
                             >
-                                <span
-                                    className={
-                                        styles.awardEmoji
-                                    }
-                                >
-                                    🍹
-                                </span>
-
-                                <div
-                                    className={
-                                        styles.awardLabel
-                                    }
-                                >
-                                    Macchina da cocktail
-                                </div>
-
-                                <strong
-                                    className={
-                                        styles.awardName
-                                    }
-                                >
-                                    {
-                                        cocktailAward.name
-                                    }
-                                </strong>
-
-                                <div
-                                    className={
-                                        styles.awardValue
-                                    }
-                                >
-                                    {
-                                        cocktailAward.cocktailCount
-                                    }{' '}
-                                    cocktail
-                                </div>
+                                {computedData.beerKing && computedData.beerKing.beerLiters > 0
+                                    ? computedData.beerKing.nickname
+                                    : '—'}
                             </div>
-                        )}
+                            <div
+                                style={{
+                                    marginTop: '8px',
+                                    fontFamily: fontMono,
+                                    fontSize: '17px',
+                                    fontWeight: 700,
+                                    color: '#F59E0B',
+                                    fontVariantNumeric: 'tabular-nums'
+                                }}
+                            >
+                                {computedData.beerKing
+                                    ? formatLiters(computedData.beerKing.beerLiters)
+                                    : '0.0 L'}
+                            </div>
+                        </div>
+
+                        {/* MACCHINA DA COCKTAIL */}
+                        <div
+                            style={{
+                                backgroundColor: '#0E1117',
+                                border: '1px solid rgba(56, 189, 248, 0.24)',
+                                borderRadius: '16px',
+                                padding: '15px'
+                            }}
+                        >
+                            <div style={{ fontSize: '20px' }}>🍹</div>
+                            <div
+                                style={{
+                                    marginTop: '8px',
+                                    fontFamily: fontMono,
+                                    fontSize: '11px',
+                                    color: '#94A3B8'
+                                }}
+                            >
+                                Macchina da cocktail
+                            </div>
+                            <div
+                                style={{
+                                    marginTop: '3px',
+                                    fontSize: '17px',
+                                    fontWeight: 700,
+                                    color: '#F8FAFC'
+                                }}
+                            >
+                                {computedData.cocktailMachine &&
+                                    computedData.cocktailMachine.cocktailCount > 0
+                                    ? computedData.cocktailMachine.nickname
+                                    : '—'}
+                            </div>
+                            <div
+                                style={{
+                                    marginTop: '8px',
+                                    fontFamily: fontMono,
+                                    fontSize: '17px',
+                                    fontWeight: 700,
+                                    color: '#38BDF8',
+                                    fontVariantNumeric: 'tabular-nums'
+                                }}
+                            >
+                                {computedData.cocktailMachine
+                                    ? `${computedData.cocktailMachine.cocktailCount} ${computedData.cocktailMachine.cocktailCount === 1
+                                        ? 'cocktail'
+                                        : 'cocktail'
+                                    }`
+                                    : '0 cocktail'}
+                            </div>
+                        </div>
                     </div>
                 </section>
 
-                {/* ================================================================
-            STORICO BEVUTE
-            ================================================================ */}
-
-                <section
-                    className={
-                        styles.section
-                    }
-                >
+                {/* ====================================================================
+            5. CRONOLOGIA BEVUTE DI OGGI CON FILTRI
+        ==================================================================== */}
+                <section>
                     <div
-                        className={
-                            styles.sectionHeader
-                        }
+                        style={{
+                            display: 'flex',
+                            alignItems: 'flex-end',
+                            justifyContent: 'space-between',
+                            marginBottom: '10px'
+                        }}
                     >
                         <div>
                             <div
-                                className={
-                                    styles.eyebrow
-                                }
+                                style={{
+                                    fontFamily: fontMono,
+                                    fontSize: '11px',
+                                    letterSpacing: '0.14em',
+                                    textTransform: 'uppercase',
+                                    color: '#64748B'
+                                }}
                             >
                                 CRONOLOGIA
                             </div>
-
                             <h2
-                                className={
-                                    styles.sectionTitle
-                                }
+                                style={{
+                                    margin: '3px 0 0',
+                                    fontSize: '24px',
+                                    fontWeight: 700,
+                                    letterSpacing: '-0.025em',
+                                    color: '#F8FAFC'
+                                }}
                             >
                                 Bevute di oggi
                             </h2>
                         </div>
 
-                        <div
-                            className={
-                                styles.logCount
-                            }
+                        <span
+                            style={{
+                                fontFamily: fontMono,
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                padding: '4px 10px',
+                                borderRadius: '999px',
+                                backgroundColor: '#0E1117',
+                                border: '1px solid rgba(148, 163, 184, 0.18)',
+                                color: '#CBD5E1',
+                                fontVariantNumeric: 'tabular-nums'
+                            }}
                         >
-                            {
-                                filteredLogs.length
-                            }
-                        </div>
+                            {filteredChronology.length}
+                        </span>
                     </div>
 
-                    {/* --------------------------------------------------------------
-              FILTRO UTENTE
-              -------------------------------------------------------------- */}
-
+                    {/* FILTRI PARTECIPANTI */}
                     <div
-                        className={
-                            styles.filterScroller
-                        }
+                        style={{
+                            display: 'flex',
+                            gap: '7px',
+                            overflowX: 'auto',
+                            paddingBottom: '10px',
+                            marginBottom: '8px'
+                        }}
                     >
                         <button
-                            className={`${styles.filterChip} ${selectedUserId ===
-                                'all'
-                                ? styles.filterChipActive
-                                : ''
-                                }`}
-                            onClick={() =>
-                                setSelectedUserId(
-                                    'all'
-                                )
-                            }
+                            type="button"
+                            onClick={() => setSelectedUserFilter('all')}
+                            style={{
+                                flexShrink: 0,
+                                padding: '7px 13px',
+                                borderRadius: '10px',
+                                border:
+                                    selectedUserFilter === 'all'
+                                        ? '1px solid rgba(248, 250, 252, 0.45)'
+                                        : '1px solid rgba(148, 163, 184, 0.14)',
+                                backgroundColor:
+                                    selectedUserFilter === 'all' ? '#F8FAFC' : '#0E1117',
+                                color: selectedUserFilter === 'all' ? '#07080B' : '#94A3B8',
+                                fontFamily: fontDisplay,
+                                fontSize: '13px',
+                                fontWeight: 600,
+                                cursor: 'pointer'
+                            }}
                         >
                             Tutti
                         </button>
 
-                        {users.map(
-                            (user) => (
+                        {users.map((u) => {
+                            const active = String(selectedUserFilter) === String(u.id)
+                            return (
                                 <button
-                                    key={
-                                        user.id
-                                    }
-                                    className={`${styles.filterChip} ${String(
-                                        selectedUserId
-                                    ) ===
-                                        String(
-                                            user.id
-                                        )
-                                        ? styles.filterChipActive
-                                        : ''
-                                        }`}
-                                    onClick={() =>
-                                        setSelectedUserId(
-                                            user.id
-                                        )
-                                    }
+                                    key={u.id}
+                                    type="button"
+                                    onClick={() => setSelectedUserFilter(String(u.id))}
+                                    style={{
+                                        flexShrink: 0,
+                                        padding: '7px 13px',
+                                        borderRadius: '10px',
+                                        border: active
+                                            ? '1px solid rgba(248, 250, 252, 0.45)'
+                                            : '1px solid rgba(148, 163, 184, 0.14)',
+                                        backgroundColor: active ? '#F8FAFC' : '#0E1117',
+                                        color: active ? '#07080B' : '#94A3B8',
+                                        fontFamily: fontDisplay,
+                                        fontSize: '13px',
+                                        fontWeight: 600,
+                                        cursor: 'pointer'
+                                    }}
                                 >
-                                    {
-                                        user.nickname
-                                    }
+                                    {u.nickname}
                                 </button>
                             )
-                        )}
+                        })}
                     </div>
 
-                    {/* --------------------------------------------------------------
-              LISTA BEVUTE
-              -------------------------------------------------------------- */}
-
+                    {/* LISTA LOG */}
                     <div
-                        className={
-                            styles.logsList
-                        }
+                        style={{
+                            backgroundColor: '#0E1117',
+                            border: '1px solid rgba(148, 163, 184, 0.14)',
+                            borderRadius: '16px',
+                            overflow: 'hidden'
+                        }}
                     >
-                        {filteredLogs.length >
-                            0 ? (
-                            filteredLogs.map(
-                                (log) => {
-                                    const drink =
-                                        drinks.find(
-                                            (d) =>
-                                                String(
-                                                    d.id
-                                                ) ===
-                                                String(
-                                                    log.drink_id
-                                                )
-                                        )
+                        {filteredChronology.length === 0 ? (
+                            <div
+                                style={{
+                                    padding: '22px 16px',
+                                    textAlign: 'center',
+                                    fontFamily: fontMono,
+                                    fontSize: '12px',
+                                    color: '#64748B'
+                                }}
+                            >
+                                Nessuna bevuta trovata con il filtro selezionato.
+                            </div>
+                        ) : (
+                            filteredChronology.map((log, idx) => {
+                                const drink = computedData.drinkMap.get(String(log.drink_id))
+                                const player = userMap.get(String(log.user_id))
+                                const isLast = idx === filteredChronology.length - 1
 
-                                    const logUser =
-                                        users.find(
-                                            (user) =>
-                                                String(
-                                                    user.id
-                                                ) ===
-                                                String(
-                                                    log.user_id
-                                                )
-                                        )
-
-                                    return (
+                                return (
+                                    <div
+                                        key={log.id}
+                                        style={{
+                                            padding: '12px 15px',
+                                            borderBottom: isLast
+                                                ? 'none'
+                                                : '1px solid rgba(148, 163, 184, 0.1)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: '12px'
+                                        }}
+                                    >
                                         <div
-                                            key={
-                                                log.id
-                                            }
-                                            className={
-                                                styles.logRow
-                                            }
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '12px',
+                                                minWidth: 0
+                                            }}
                                         >
-                                            <div
-                                                className={
-                                                    styles.logLeft
-                                                }
-                                            >
+                                            <span style={{ fontSize: '20px', flexShrink: 0 }}>
+                                                {drink?.emoji || '🍹'}
+                                            </span>
+                                            <div style={{ minWidth: 0 }}>
                                                 <div
-                                                    className={
-                                                        styles.logEmoji
-                                                    }
+                                                    style={{
+                                                        fontSize: '14px',
+                                                        fontWeight: 700,
+                                                        color: '#F8FAFC',
+                                                        whiteSpace: 'nowrap',
+                                                        overflow: 'hidden',
+                                                        textOverflow: 'ellipsis'
+                                                    }}
                                                 >
-                                                    {
-                                                        drink?.emoji
-                                                    }
+                                                    {drink?.name || 'Bevuta'}
                                                 </div>
-
-                                                <div>
-                                                    <div
-                                                        className={
-                                                            styles.logDrinkName
-                                                        }
-                                                    >
-                                                        {
-                                                            drink?.name
-                                                        }
-                                                    </div>
-
-                                                    <div
-                                                        className={
-                                                            styles.logUserName
-                                                        }
-                                                    >
-                                                        {
-                                                            logUser?.nickname ||
-                                                            'Utente'
-                                                        }
-                                                    </div>
+                                                <div
+                                                    style={{
+                                                        fontSize: '12px',
+                                                        color: '#94A3B8',
+                                                        marginTop: '1px'
+                                                    }}
+                                                >
+                                                    {player?.nickname || 'Utente'}
                                                 </div>
-                                            </div>
-
-                                            <div
-                                                className={
-                                                    styles.logTime
-                                                }
-                                            >
-                                                {formatTime(
-                                                    log.created_at
-                                                )}
                                             </div>
                                         </div>
-                                    )
-                                }
-                            )
-                        ) : (
-                            <div
-                                className={
-                                    styles.emptyState
-                                }
-                            >
-                                Nessuna bevuta da mostrare.
-                            </div>
+
+                                        <div
+                                            style={{
+                                                fontFamily: fontMono,
+                                                fontSize: '13px',
+                                                fontWeight: 600,
+                                                color: '#94A3B8',
+                                                fontVariantNumeric: 'tabular-nums',
+                                                flexShrink: 0
+                                            }}
+                                        >
+                                            {formatHourMinute(log.created_at)}
+                                        </div>
+                                    </div>
+                                )
+                            })
                         )}
                     </div>
                 </section>
             </div>
+
+            <BottomNav showVacanza={true} />
         </main>
     )
 }
