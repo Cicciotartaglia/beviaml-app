@@ -1,0 +1,3583 @@
+﻿=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\page.js ===
+'use client';
+
+import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { supabase } from '../lib/supabase';
+import { TABLES, getVacationTables } from '../lib/tableNames';
+
+export default function LoginPage() {
+  const router = useRouter();
+
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [vacationName, setVacationName] = useState('');
+  const [vacationSlug, setVacationSlug] = useState(null);
+  const [sessionTables, setSessionTables] = useState(null);
+
+  const [existingUsers, setExistingUsers] = useState([]);
+  const [nickname, setNickname] = useState('');
+  const [peso, setPeso] = useState('');
+  const [altezza, setAltezza] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadSessionAndUsers() {
+      const { data: cfg, error: cfgErr } = await supabase
+        .from(TABLES.appConfig)
+        .select('text_value')
+        .eq('key', 'active_vacation_slug')
+        .maybeSingle();
+
+      if (!active) return;
+
+      const slug = (cfg?.text_value || '').trim();
+      if (cfgErr || !slug) {
+        router.replace('/standby');
+        return;
+      }
+
+      const tables = getVacationTables(slug);
+      setVacationSlug(slug);
+      setSessionTables(tables);
+
+      const [{ data: vacData }, { data: usersData }] = await Promise.all([
+        supabase
+          .from(TABLES.vacations)
+          .select('name')
+          .eq('slug', slug)
+          .maybeSingle(),
+        supabase
+          .from(tables.users)
+          .select('id, nickname')
+          .order('nickname', { ascending: true }),
+      ]);
+
+      if (!active) return;
+
+      if (vacData?.name) setVacationName(vacData.name);
+      setExistingUsers(usersData || []);
+      setSessionLoading(false);
+    }
+
+    loadSessionAndUsers();
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  function handleSelectExistingUser(user) {
+    if (!vacationSlug) return;
+    localStorage.setItem('user_id', String(user.id));
+    localStorage.setItem('active_vacation_slug', vacationSlug);
+    router.push('/home');
+  }
+
+  async function handleCreateProfile(e) {
+    e.preventDefault();
+    setErrorMsg('');
+
+    const cleanNickname = nickname.trim();
+    if (!cleanNickname || !sessionTables || !vacationSlug) return;
+
+    const alreadyExists = existingUsers.some(
+      (u) => u.nickname.trim().toLowerCase() === cleanNickname.toLowerCase()
+    );
+
+    if (alreadyExists) {
+      setErrorMsg('Questo nome esiste giÃ : selezionalo dalla lista qui sopra.');
+      return;
+    }
+
+    const pesoNum = parseFloat(peso);
+    const altezzaNum = parseFloat(altezza);
+
+    if (!pesoNum || pesoNum < 30 || pesoNum > 250 || !altezzaNum || altezzaNum < 120 || altezzaNum > 230) {
+      setErrorMsg('Inserisci peso (30-250 kg) e altezza (120-230 cm) validi.');
+      return;
+    }
+
+    setLoading(true);
+
+    const { data: newUser, error: insertError } = await supabase
+      .from(sessionTables.users)
+      .insert({
+        nickname: cleanNickname,
+        peso_kg: pesoNum,
+        altezza_cm: altezzaNum,
+      })
+      .select()
+      .single();
+
+    setLoading(false);
+
+    if (insertError || !newUser) {
+      setErrorMsg('Errore durante la creazione del profilo. Riprova.');
+      return;
+    }
+
+    localStorage.setItem('user_id', String(newUser.id));
+    localStorage.setItem('active_vacation_slug', vacationSlug);
+    router.push('/home');
+  }
+
+  if (sessionLoading) {
+    return (
+      <main
+        style={{
+          minHeight: '100vh',
+          backgroundColor: '#000',
+          color: '#888',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: '0.9rem',
+        }}
+      >
+        Caricamento...
+      </main>
+    );
+  }
+
+  return (
+    <main
+      style={{
+        minHeight: '100vh',
+        backgroundColor: '#000',
+        color: '#fff',
+        padding: '2.5rem 1.25rem',
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+      }}
+    >
+      <div style={{ width: '100%', maxWidth: '400px' }}>
+        <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
+          <h1
+            style={{
+              fontSize: '2.4rem',
+              fontWeight: 800,
+              letterSpacing: '-0.03em',
+              margin: 0,
+            }}
+          >
+            Beviaml
+          </h1>
+          {vacationName && (
+            <p
+              style={{
+                marginTop: '0.4rem',
+                fontSize: '0.9rem',
+                color: '#888',
+              }}
+            >
+              Sessione attiva: <strong style={{ color: '#ccc' }}>{vacationName}</strong>
+            </p>
+          )}
+        </div>
+
+        {existingUsers.length > 0 && (
+          <section
+            style={{
+              backgroundColor: '#111',
+              border: '1px solid #222',
+              borderRadius: '14px',
+              padding: '1.1rem',
+              marginBottom: '1.25rem',
+            }}
+          >
+            <div
+              style={{
+                fontSize: '0.8rem',
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                color: '#888',
+                marginBottom: '0.8rem',
+              }}
+            >
+              Entra nel tuo profilo ({existingUsers.length})
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, 1fr)',
+                gap: '0.6rem',
+              }}
+            >
+              {existingUsers.map((u) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  onClick={() => handleSelectExistingUser(u)}
+                  style={{
+                    backgroundColor: '#1a1a1a',
+                    color: '#fff',
+                    border: '1px solid #2f2f2f',
+                    borderRadius: '10px',
+                    padding: '0.75rem 0.8rem',
+                    fontSize: '0.95rem',
+                    fontWeight: 600,
+                    textAlign: 'center',
+                    cursor: 'pointer',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {u.nickname}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section
+          style={{
+            backgroundColor: '#111',
+            border: '1px solid #222',
+            borderRadius: '14px',
+            padding: '1.1rem',
+          }}
+        >
+          <div
+            style={{
+              fontSize: '0.8rem',
+              textTransform: 'uppercase',
+              letterSpacing: '0.06em',
+              color: '#888',
+              marginBottom: '0.8rem',
+            }}
+          >
+            {existingUsers.length > 0 ? 'Oppure crea un nuovo profilo' : 'Crea il tuo profilo'}
+          </div>
+
+          <form onSubmit={handleCreateProfile} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.85rem', color: '#bbb', marginBottom: '0.35rem' }}>
+                Nickname
+              </label>
+              <input
+                type="text"
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                required
+                placeholder="Es. Marco"
+                style={{
+                  width: '100%',
+                  padding: '0.7rem 0.8rem',
+                  fontSize: '1rem',
+                  borderRadius: '10px',
+                  border: '1px solid #333',
+                  backgroundColor: '#1a1a1a',
+                  color: '#fff',
+                  boxSizing: 'border-box',
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.85rem', color: '#bbb', marginBottom: '0.35rem' }}>
+                  Peso (kg)
+                </label>
+                <input
+                  type="number"
+                  value={peso}
+                  onChange={(e) => setPeso(e.target.value)}
+                  required
+                  min="30"
+                  max="250"
+                  step="0.5"
+                  placeholder="75"
+                  style={{
+                    width: '100%',
+                    padding: '0.7rem 0.8rem',
+                    fontSize: '1rem',
+                    borderRadius: '10px',
+                    border: '1px solid #333',
+                    backgroundColor: '#1a1a1a',
+                    color: '#fff',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.85rem', color: '#bbb', marginBottom: '0.35rem' }}>
+                  Altezza (cm)
+                </label>
+                <input
+                  type="number"
+                  value={altezza}
+                  onChange={(e) => setAltezza(e.target.value)}
+                  required
+                  min="120"
+                  max="230"
+                  placeholder="178"
+                  style={{
+                    width: '100%',
+                    padding: '0.7rem 0.8rem',
+                    fontSize: '1rem',
+                    borderRadius: '10px',
+                    border: '1px solid #333',
+                    backgroundColor: '#1a1a1a',
+                    color: '#fff',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+            </div>
+
+            {errorMsg && (
+              <p style={{ margin: 0, fontSize: '0.85rem', color: '#ff6b6b' }}>
+                {errorMsg}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              style={{
+                width: '100%',
+                marginTop: '0.2rem',
+                padding: '0.8rem',
+                fontSize: '1rem',
+                fontWeight: 700,
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: '#ffffff',
+                color: '#000000',
+                cursor: loading ? 'not-allowed' : 'pointer',
+                opacity: loading ? 0.6 : 1,
+              }}
+            >
+              {loading ? 'Creazione...' : 'Crea profilo ed entra'}
+            </button>
+          </form>
+        </section>
+      </div>
+    </main>
+  );
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\layout.js ===
+import { Geist, Geist_Mono } from 'next/font/google';
+import './globals.css';
+
+const geistSans = Geist({
+  variable: '--font-geist-sans',
+  subsets: ['latin'],
+});
+
+const geistMono = Geist_Mono({
+  variable: '--font-geist-mono',
+  subsets: ['latin'],
+});
+
+export const metadata = {
+  title: 'Beviaml',
+  description: 'Tracker bevute e tasso alcolemico di gruppo in vacanza',
+  applicationName: 'Beviaml',
+  appleWebApp: {
+    capable: true,
+    title: 'Beviaml',
+    statusBarStyle: 'black-translucent',
+  },
+  icons: {
+    icon: [
+      { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [
+      { url: '/apple-icon.png', sizes: '180x180', type: 'image/png' },
+    ],
+  },
+};
+
+export const viewport = {
+  themeColor: '#000000',
+  width: 'device-width',
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: 'cover',
+};
+
+export default function RootLayout({ children }) {
+  return (
+    <html lang="it">
+      <body className={`${geistSans.variable} ${geistMono.variable}`}>
+        {children}
+      </body>
+    </html>
+  );
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\manifest.js ===
+export default function manifest() {
+    return {
+        name: 'Beviaml',
+        short_name: 'Beviaml',
+        description: 'Tracker bevute e tasso alcolemico di gruppo in vacanza',
+        start_url: '/',
+        display: 'standalone',
+        background_color: '#000000',
+        theme_color: '#000000',
+        orientation: 'portrait',
+        icons: [
+            {
+                src: '/icon-192.png',
+                sizes: '192x192',
+                type: 'image/png',
+                purpose: 'any maskable',
+            },
+            {
+                src: '/icon-512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'any maskable',
+            },
+        ],
+    };
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\home\page.js ===
+'use client'
+
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useRouter } from 'next/navigation'
+import { supabase } from '../../lib/supabase'
+import { TABLES, getVacationTables } from '../../lib/tableNames'
+import BottomNav from '../../components/BottomNav'
+import styles from './home.module.css'
+
+const HOURS_AGO_OPTIONS = [
+  { label: 'Adesso', value: 0 },
+  { label: '1h fa', value: 1 },
+  { label: '2h fa', value: 2 },
+  { label: '3h fa', value: 3 },
+  { label: '4h fa', value: 4 },
+  { label: '5h fa', value: 5 },
+]
+
+export default function Home() {
+  const router = useRouter()
+
+  // ==========================================================================
+  // SESSIONE ATTIVA
+  // ==========================================================================
+
+  const [sessionTables, setSessionTables] = useState(null)
+  const [sessionResolved, setSessionResolved] = useState(false)
+  const [vacationTimezone, setVacationTimezone] = useState('Europe/Rome')
+
+  // ==========================================================================
+  // STATO DELLA PAGINA
+  // ==========================================================================
+
+  const [drinks, setDrinks] = useState([])
+  const [logs, setLogs] = useState([])
+  const [user, setUser] = useState(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [vacanzaAttiva, setVacanzaAttiva] = useState(false)
+  const [phrases, setPhrases] = useState([])
+
+  // ==========================================================================
+  // STATI INTERAZIONE & TEMPO REALE
+  // ==========================================================================
+
+  const [hoursAgo, setHoursAgo] = useState(0)
+  const [isSavingDrink, setIsSavingDrink] = useState(false)
+  const [toastMessage, setToastMessage] = useState('')
+  const [nowTs, setNowTs] = useState(() => Date.now())
+  const toastTimerRef = useRef(null)
+
+  function showToast(msg) {
+    setToastMessage(msg)
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage('')
+    }, 2200)
+  }
+
+  // ==========================================================================
+  // TIMER LIVE (OGNI 30s)
+  // ==========================================================================
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setNowTs(Date.now())
+    }, 30000)
+
+    return () => clearInterval(interval)
+  }, [])
+
+  // ==========================================================================
+  // CALCOLO BAC
+  // ==========================================================================
+
+  function calculateBAC(userObj, bacDrinksList, atTime = Date.now()) {
+    const K = 0.15
+    const LOOKBACK_HOURS = 12
+    const LOOKBACK_MS = LOOKBACK_HOURS * 60 * 60 * 1000
+
+    const weightKg = Number(userObj.weightKg)
+    const heightCm = Number(userObj.heightCm)
+    const heightM = heightCm / 100
+    const bmi = weightKg / (heightM * heightM)
+
+    let r = 1.0181 - 0.01213 * bmi
+    r = Math.max(0.45, Math.min(0.85, r))
+
+    const validDrinks = bacDrinksList
+      .filter((drink) => {
+        const diff = atTime - drink.timestamp
+        return diff >= 0 && diff <= LOOKBACK_MS
+      })
+      .sort((a, b) => a.timestamp - b.timestamp)
+
+    if (validDrinks.length === 0) {
+      return 0
+    }
+
+    let bac = 0
+    let lastTimestamp = validDrinks[0].timestamp
+
+    for (let i = 0; i < validDrinks.length; i++) {
+      const drink = validDrinks[i]
+
+      if (i > 0) {
+        const hoursPassed = (drink.timestamp - lastTimestamp) / 3600000
+        bac = Math.max(0, bac - K * hoursPassed)
+      }
+
+      const grams = drink.volumeMl * (drink.abv / 100) * 0.789
+      const deltaBAC = grams / (r * weightKg)
+      bac += deltaBAC
+      lastTimestamp = drink.timestamp
+    }
+
+    const finalHoursPassed = (atTime - lastTimestamp) / 3600000
+    bac = Math.max(0, bac - K * finalHoursPassed)
+
+    return Math.max(0, bac)
+  }
+
+  // ==========================================================================
+  // TIMEZONE & GIORNATA 08:00 -> 08:00
+  // ==========================================================================
+
+  function getZonedParts(dateInput, timeZone) {
+    const d = new Date(dateInput)
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(d)
+
+    const map = {}
+    for (const p of parts) {
+      map[p.type] = p.value
+    }
+
+    return {
+      year: Number(map.year),
+      month: Number(map.month),
+      day: Number(map.day),
+      hour: Number(map.hour === '24' ? '0' : map.hour),
+      minute: Number(map.minute),
+      second: Number(map.second),
+    }
+  }
+
+  function zonedWallTimeToUtc(year, month, day, hour, minute, second, timeZone) {
+    const utcGuess = Date.UTC(year, month - 1, day, hour, minute, second)
+    const zonedAtGuess = getZonedParts(utcGuess, timeZone)
+    const asIfUtc = Date.UTC(
+      zonedAtGuess.year,
+      zonedAtGuess.month - 1,
+      zonedAtGuess.day,
+      zonedAtGuess.hour,
+      zonedAtGuess.minute,
+      zonedAtGuess.second
+    )
+    const offsetMs = asIfUtc - utcGuess
+    return new Date(utcGuess - offsetMs)
+  }
+
+  function getDayBoundsInTimezone(dateInput, timeZone) {
+    const p = getZonedParts(dateInput, timeZone)
+    const baseUtc = new Date(Date.UTC(p.year, p.month - 1, p.day))
+    if (p.hour < 8) {
+      baseUtc.setUTCDate(baseUtc.getUTCDate() - 1)
+    }
+
+    const startYear = baseUtc.getUTCFullYear()
+    const startMonth = baseUtc.getUTCMonth() + 1
+    const startDay = baseUtc.getUTCDate()
+
+    const nextUtc = new Date(Date.UTC(startYear, startMonth - 1, startDay + 1))
+    const endYear = nextUtc.getUTCFullYear()
+    const endMonth = nextUtc.getUTCMonth() + 1
+    const endDay = nextUtc.getUTCDate()
+
+    const start = zonedWallTimeToUtc(startYear, startMonth, startDay, 8, 0, 0, timeZone)
+    const end = zonedWallTimeToUtc(endYear, endMonth, endDay, 8, 0, 0, timeZone)
+
+    return { start, end }
+  }
+
+  // ==========================================================================
+  // CONVERSIONE LOG -> FORMATO BAC
+  // ==========================================================================
+
+  function buildBACDrinksFromLogs(logsList, drinksList = drinks) {
+    const result = []
+    for (const log of logsList) {
+      const drink = drinksList.find((d) => String(d.id) === String(log.drink_id))
+      if (!drink) continue
+
+      result.push({
+        volumeMl: drink.volume_ml,
+        abv: drink.perc_alc,
+        timestamp: new Date(log.created_at).getTime(),
+      })
+    }
+    return result
+  }
+
+  // ==========================================================================
+  // STATO UTILIZZATO PER LE FRASI
+  // ==========================================================================
+
+  function getState(currentBac, currentNow) {
+    const THREE_HOURS_MS = 3 * 60 * 60 * 1000
+    let beerCount = 0
+    let cocktailCount = 0
+
+    for (const log of logs) {
+      const logTime = new Date(log.created_at).getTime()
+      const diff = currentNow - logTime
+      if (diff < 0 || diff > THREE_HOURS_MS) continue
+
+      const drink = drinks.find((d) => String(d.id) === String(log.drink_id))
+      if (!drink) continue
+
+      const category = drink.category?.trim().toLowerCase()
+      if (category === 'beer') beerCount++
+      if (category === 'cocktail') cocktailCount++
+    }
+
+    if (beerCount >= 4) return 'BIRRA'
+    if (cocktailCount >= 4) return 'COCKTAIL'
+    if (currentBac < 0.2) return 'SOBRIO'
+    if (currentBac < 0.6) return 'MEDIO BAC'
+    if (currentBac < 1.2) return 'ALTO BAC'
+    return 'LEGGENDA'
+  }
+
+  // ==========================================================================
+  // STATO VISIVO BAC
+  // ==========================================================================
+
+  function getBACVisualState(currentBac) {
+    if (currentBac < 0.2) {
+      return { label: 'SOBRIO', className: styles.statusSober }
+    }
+    if (currentBac < 0.6) {
+      return { label: 'MEDIO', className: styles.statusMedium }
+    }
+    if (currentBac < 1.2) {
+      return { label: 'ALTO', className: styles.statusHigh }
+    }
+    if (currentBac < 2) {
+      return { label: 'MOLTO ALTO', className: styles.statusVeryHigh }
+    }
+    return { label: 'LEGGENDA', className: styles.statusLegend }
+  }
+
+  // ==========================================================================
+  // FRASE
+  // ==========================================================================
+
+  const stato = useMemo(() => getState(
+    user
+      ? calculateBAC(
+        { weightKg: user.peso_kg, heightCm: user.altezza_cm },
+        buildBACDrinksFromLogs(logs, drinks),
+        nowTs
+      )
+      : 0,
+    nowTs
+  ), [user, logs, drinks, nowTs])
+
+  const fraseCorrente = useMemo(() => {
+    const normalizedCategory = stato?.trim().toUpperCase()
+    const matchingPhrases = phrases.filter(
+      (phrase) => phrase.category?.trim().toUpperCase() === normalizedCategory
+    )
+    if (matchingPhrases.length === 0) return stato
+    const randomIndex = Math.floor(Math.random() * matchingPhrases.length)
+    return matchingPhrases[randomIndex].text || stato
+  }, [stato, phrases])
+
+  // ==========================================================================
+  // RITORNO A ZERO
+  // ==========================================================================
+
+  function getSoberCountdown(currentBac) {
+    if (currentBac <= 0) return 'Sobrio'
+    const hours = currentBac / 0.15
+    const totalMinutes = Math.ceil(hours * 60)
+    const hh = Math.floor(totalMinutes / 60)
+    const mm = totalMinutes % 60
+    if (hh <= 0) return `${mm} min`
+    return `${hh} h ${mm} min`
+  }
+
+  // ==========================================================================
+  // CARICAMENTO LOG E UTENTE
+  // ==========================================================================
+
+  const loadLogs = useCallback(async (userId, tables = sessionTables) => {
+    if (!tables) return []
+    const { data } = await supabase
+      .from(tables.drinkLogs)
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+
+    const list = data || []
+    setLogs(list)
+    return list
+  }, [sessionTables])
+
+  const loadUser = useCallback(async (userId, tables = sessionTables) => {
+    if (!tables) return null
+    const { data } = await supabase
+      .from(tables.users)
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle()
+
+    setUser(data || null)
+    return data || null
+  }, [sessionTables])
+
+  // ==========================================================================
+  // RISOLUZIONE SESSIONE ATTIVA
+  // ==========================================================================
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function resolveActiveSession() {
+      const { data: config, error } = await supabase
+        .from(TABLES.appConfig)
+        .select('text_value')
+        .eq('key', 'active_vacation_slug')
+        .maybeSingle()
+
+      if (cancelled) return
+
+      const slug = config?.text_value?.trim()
+      if (error || !slug) {
+        setSessionTables(null)
+        setVacanzaAttiva(false)
+        setSessionResolved(true)
+        router.replace('/standby')
+        return
+      }
+
+      const savedSlug = localStorage.getItem('active_vacation_slug')
+      if (savedSlug && savedSlug !== slug) {
+        localStorage.removeItem('user_id')
+        localStorage.removeItem('active_vacation_slug')
+        router.replace('/')
+        return
+      }
+
+      localStorage.setItem('active_vacation_slug', slug)
+
+      const { data: vacData } = await supabase
+        .from(TABLES.vacations)
+        .select('timezone')
+        .eq('slug', slug)
+        .maybeSingle()
+
+      if (cancelled) return
+
+      if (vacData?.timezone) {
+        setVacationTimezone(vacData.timezone)
+      }
+
+      const tables = getVacationTables(slug)
+      setSessionTables(tables)
+      setVacanzaAttiva(true)
+      setSessionResolved(true)
+    }
+
+    resolveActiveSession()
+    return () => {
+      cancelled = true
+    }
+  }, [router])
+
+  // ==========================================================================
+  // CARICAMENTO INIZIALE + REFRESH AL RITORNO SULL'APP
+  // ==========================================================================
+
+  useEffect(() => {
+    if (!sessionResolved || !sessionTables) return
+
+    const userId = localStorage.getItem('user_id')
+    if (!userId) {
+      router.push('/')
+      return
+    }
+
+    async function loadAll() {
+      const [{ data: drinksData }, { data: phrasesData }] = await Promise.all([
+        supabase.from(TABLES.drinks).select('*').eq('is_active', true),
+        supabase.from(TABLES.phrases).select('*').eq('is_active', true),
+      ])
+
+      setDrinks(drinksData || [])
+      setPhrases(phrasesData || [])
+
+      const fetchedUser = await loadUser(userId, sessionTables)
+      if (!fetchedUser) {
+        localStorage.removeItem('user_id')
+        router.replace('/')
+        return
+      }
+
+      await loadLogs(userId, sessionTables)
+      setNowTs(Date.now())
+    }
+
+    loadAll()
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible') {
+        setNowTs(Date.now())
+        loadLogs(userId, sessionTables)
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [router, sessionResolved, sessionTables, loadLogs, loadUser])
+
+  // ==========================================================================
+  // DATI DERIVATI
+  // ==========================================================================
+
+  const bacDrinks = buildBACDrinksFromLogs(logs, drinks)
+
+  const bac = user
+    ? calculateBAC(
+      { weightKg: user.peso_kg, heightCm: user.altezza_cm },
+      bacDrinks,
+      nowTs
+    )
+    : 0
+
+  const bacVisualState = getBACVisualState(bac)
+  const soberText = getSoberCountdown(bac)
+
+  const BAC_SCALE_MAX = 3
+  const bacMarkerPosition = Math.min(100, Math.max(0, (bac / BAC_SCALE_MAX) * 100))
+
+  const displayedLogs = useMemo(() => logs.slice(0, 10), [logs])
+
+  // ==========================================================================
+  // RICALCOLO PICCO GIORNALIERO (GESTISCE ANCHE DRINK RETROATTIVI E ANNULLA)
+  // ==========================================================================
+
+  async function recalculateDailyBacPeak(userId, updatedLogs, referenceDate = new Date()) {
+    if (!sessionTables || !user) return
+
+    const { start: dayStartDate, end: dayEndDate } = getDayBoundsInTimezone(
+      referenceDate,
+      vacationTimezone
+    )
+    const dayStartMs = dayStartDate.getTime()
+    const dayEndMs = dayEndDate.getTime()
+    const dayStartIso = dayStartDate.toISOString()
+
+    const allBacDrinks = buildBACDrinksFromLogs(updatedLogs, drinks)
+
+    // Calcola il picco massimo raggiunto in ogni istante rilevante della giornata
+    // (subito dopo ogni bevuta della giornata + istante attuale se ricade nella stessa giornata)
+    const candidateTimestamps = []
+
+    for (const d of allBacDrinks) {
+      if (d.timestamp >= dayStartMs && d.timestamp < dayEndMs) {
+        candidateTimestamps.push(d.timestamp)
+      }
+    }
+
+    const nowMs = Date.now()
+    if (nowMs >= dayStartMs && nowMs < dayEndMs) {
+      candidateTimestamps.push(nowMs)
+    }
+
+    let maxPeakBac = 0
+    let maxPeakTimeMs = dayStartMs
+
+    const userSpecs = { weightKg: user.peso_kg, heightCm: user.altezza_cm }
+
+    for (const ts of candidateTimestamps) {
+      const val = calculateBAC(userSpecs, allBacDrinks, ts)
+      if (val >= maxPeakBac) {
+        maxPeakBac = val
+        maxPeakTimeMs = ts
+      }
+    }
+
+    const { data: existingPeak } = await supabase
+      .from(sessionTables.dailyBacPeaks)
+      .select('*')
+      .eq('user_id', userId)
+      .eq('day_start', dayStartIso)
+      .maybeSingle()
+
+    if (maxPeakBac <= 0) {
+      if (existingPeak) {
+        await supabase
+          .from(sessionTables.dailyBacPeaks)
+          .delete()
+          .eq('id', existingPeak.id)
+      }
+      return
+    }
+
+    if (!existingPeak) {
+      await supabase.from(sessionTables.dailyBacPeaks).insert({
+        user_id: userId,
+        day_start: dayStartIso,
+        peak_bac: maxPeakBac,
+        peak_time: new Date(maxPeakTimeMs).toISOString(),
+      })
+    } else {
+      await supabase
+        .from(sessionTables.dailyBacPeaks)
+        .update({
+          peak_bac: maxPeakBac,
+          peak_time: new Date(maxPeakTimeMs).toISOString(),
+        })
+        .eq('id', existingPeak.id)
+    }
+  }
+
+  // ==========================================================================
+  // INSERIMENTO BEVUTA (CON PROTEZIONE DOPPIO TAP E ORARIO RETROATTIVO)
+  // ==========================================================================
+
+  async function handleDrinkClick(drink) {
+    if (!sessionTables || isSavingDrink) return
+
+    const userId = localStorage.getItem('user_id')
+    if (!userId) return
+
+    setIsSavingDrink(true)
+
+    try {
+      const drinkTimestamp = new Date(Date.now() - hoursAgo * 3600000)
+
+      const insertPayload = {
+        user_id: userId,
+        drink_id: drink.id,
+      }
+
+      if (hoursAgo > 0) {
+        insertPayload.created_at = drinkTimestamp.toISOString()
+      }
+
+      const { error } = await supabase
+        .from(sessionTables.drinkLogs)
+        .insert(insertPayload)
+
+      if (error) {
+        showToast('Errore salvataggio, riprova')
+        return
+      }
+
+      if (navigator.vibrate) {
+        navigator.vibrate(35)
+      }
+
+      const labelTime = hoursAgo > 0 ? ` (${hoursAgo}h fa)` : ''
+      showToast(`${drink.name} aggiunta${labelTime} âœ“`)
+      setHoursAgo(0)
+
+      const updatedLogs = await loadLogs(userId, sessionTables)
+      setNowTs(Date.now())
+      await recalculateDailyBacPeak(userId, updatedLogs, drinkTimestamp)
+    } finally {
+      setIsSavingDrink(false)
+    }
+  }
+
+  // ==========================================================================
+  // ANNULLA ULTIMA BEVUTA (CON RICALCOLO PICCO BAC)
+  // ==========================================================================
+
+  async function handleUndo() {
+    if (!sessionTables || logs.length === 0 || isSavingDrink) return
+
+    setIsSavingDrink(true)
+
+    try {
+      const deletedLog = logs[0]
+      const deletedDate = new Date(deletedLog.created_at)
+
+      await supabase
+        .from(sessionTables.drinkLogs)
+        .delete()
+        .eq('id', deletedLog.id)
+
+      const userId = localStorage.getItem('user_id')
+      const updatedLogs = await loadLogs(userId, sessionTables)
+      setNowTs(Date.now())
+      await recalculateDailyBacPeak(userId, updatedLogs, deletedDate)
+      showToast('Ultima bevuta annullata')
+    } finally {
+      setIsSavingDrink(false)
+    }
+  }
+
+  // ==========================================================================
+  // CAMBIO UTENTE
+  // ==========================================================================
+
+  function handleSwitchUser() {
+    const confirmed = window.confirm(
+      'Non cambiare utente se non necessario.\n\nSei sicuro di voler continuare?'
+    )
+    if (!confirmed) return
+
+    localStorage.removeItem('user_id')
+    localStorage.removeItem('active_vacation_slug')
+    setMenuOpen(false)
+    router.push('/')
+  }
+
+  // ==========================================================================
+  // ATTESA SESSIONE
+  // ==========================================================================
+
+  if (!sessionResolved || !sessionTables) {
+    return null
+  }
+
+  // ==========================================================================
+  // INTERFACCIA
+  // ==========================================================================
+
+  return (
+    <main className={styles.page} style={{ paddingBottom: '82px' }}>
+      {/* TOAST FEEDBACK */}
+      {toastMessage && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '16px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 100,
+            backgroundColor: '#1f1f1f',
+            color: '#fff',
+            border: '1px solid #3a3a3a',
+            borderRadius: '999px',
+            padding: '0.5rem 1rem',
+            fontSize: '0.85rem',
+            fontWeight: 600,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {toastMessage}
+        </div>
+      )}
+
+      {/* ================================================================
+          HEADER
+          ================================================================ */}
+      <header className={styles.header}>
+        <button
+          className={styles.menuButton}
+          onClick={() => setMenuOpen((prev) => !prev)}
+          aria-label="Apri menu"
+        >
+          â˜°
+        </button>
+
+        {menuOpen && (
+          <div className={styles.menuDropdown}>
+            <div className={styles.menuNickname}>
+              {user ? user.nickname : 'Utente'}
+            </div>
+
+            <div className={styles.menuWarning}>
+              Non cambiare utente se non necessario
+            </div>
+
+            <button onClick={handleSwitchUser}>
+              Cambia utente
+            </button>
+
+            <button onClick={() => router.push('/vacanze')}>
+              Vecchie vacanze
+            </button>
+
+            <button onClick={() => router.push('/admin')}>
+              Admin
+            </button>
+          </div>
+        )}
+      </header>
+
+      {/* ================================================================
+          FRASE
+          ================================================================ */}
+      <section className={styles.phraseSection}>
+        <h1 className={styles.phrase}>{fraseCorrente}</h1>
+        <div className={styles.phraseAccent} />
+      </section>
+
+      {/* ================================================================
+          BAC
+          ================================================================ */}
+      <section className={styles.bacCard}>
+        <div className={styles.bacHeader}>
+          <div>
+            <div className={styles.bacLabel}>BAC ATTUALE</div>
+            <div className={styles.bacValue}>{bac.toFixed(2)}</div>
+            <div className={`${styles.bacStatus} ${bacVisualState.className}`}>
+              <span className={styles.statusDot} />
+              {bacVisualState.label}
+            </div>
+          </div>
+
+          <div className={styles.soberBox}>
+            <span className={styles.soberIcon}>â—·</span>
+            <div>
+              <div className={styles.soberLabel}>Ritorno a zero tra</div>
+              <div className={styles.soberValue}>{soberText}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.scaleWrapper}>
+          <div className={styles.scale}>
+            <div className={styles.scaleGradient} />
+            <div
+              className={styles.scaleMarker}
+              style={{ left: `${bacMarkerPosition}%` }}
+            />
+          </div>
+
+          <div className={styles.scaleLabels}>
+            <span>0</span>
+            <span>0,5</span>
+            <span>1,0</span>
+            <span>1,5</span>
+            <span>2,0</span>
+            <span>2,5</span>
+            <span>3,0+</span>
+          </div>
+        </div>
+      </section>
+
+      {/* ================================================================
+          DRINK + SELETTORE ORARIO
+          ================================================================ */}
+      <section className={styles.drinksSection}>
+        <h2 className={styles.sectionTitle}>Aggiungi una bevuta</h2>
+
+        {/* SELETTORE QUANDO HAI BEVUTO */}
+        <div
+          style={{
+            display: 'flex',
+            gap: '0.4rem',
+            overflowX: 'auto',
+            marginBottom: '0.85rem',
+            paddingBottom: '2px',
+          }}
+        >
+          {HOURS_AGO_OPTIONS.map((opt) => {
+            const active = hoursAgo === opt.value
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setHoursAgo(opt.value)}
+                style={{
+                  flex: '1 0 auto',
+                  padding: '0.45rem 0.65rem',
+                  borderRadius: '999px',
+                  border: active ? '1px solid #fff' : '1px solid #2c2c2c',
+                  backgroundColor: active ? '#fff' : '#141414',
+                  color: active ? '#000' : '#aaa',
+                  fontSize: '0.78rem',
+                  fontWeight: active ? 700 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {opt.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className={styles.grid}>
+          {drinks.map((drink) => (
+            <button
+              key={drink.id}
+              className={styles.drinkButton}
+              disabled={isSavingDrink}
+              style={{ opacity: isSavingDrink ? 0.6 : 1 }}
+              onClick={() => handleDrinkClick(drink)}
+            >
+              <span className={styles.drinkEmoji}>{drink.emoji}</span>
+              <span className={styles.drinkName}>{drink.name}</span>
+              <span className={styles.drinkDetails}>{drink.perc_alc}%</span>
+            </button>
+          ))}
+        </div>
+
+        <button
+          className={styles.undoButton}
+          disabled={isSavingDrink || logs.length === 0}
+          style={{ opacity: isSavingDrink || logs.length === 0 ? 0.5 : 1 }}
+          onClick={handleUndo}
+        >
+          â†¶
+          <span>Annulla ultima bevuta</span>
+        </button>
+      </section>
+
+      {/* ================================================================
+          ULTIME BEVUTE
+          ================================================================ */}
+      <section className={styles.logsSection}>
+        <h2 className={styles.sectionTitle}>Ultime bevute</h2>
+
+        <div className={styles.logsList}>
+          {displayedLogs.map((log) => {
+            const drink = drinks.find((d) => String(d.id) === String(log.drink_id))
+            return (
+              <div key={log.id} className={styles.logRow}>
+                <div className={styles.logDrink}>
+                  <span className={styles.logEmoji}>{drink?.emoji}</span>
+                  <span>{drink?.name}</span>
+                </div>
+
+                <span className={styles.logTime}>
+                  {new Date(log.created_at).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            )
+          })}
+
+          {displayedLogs.length === 0 && (
+            <div className={styles.emptyLogs}>Nessuna bevuta registrata</div>
+          )}
+        </div>
+      </section>
+
+      {/* ================================================================
+          BARRA DI NAVIGAZIONE INFERIORE
+          ================================================================ */}
+      <BottomNav showVacanza={vacanzaAttiva} />
+    </main>
+  )
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\standby\page.js ===
+'use client'
+
+import { useRouter } from 'next/navigation'
+import styles from './standby.module.css'
+
+/*
+===============================================================================
+PAGINA STANDBY / LIMBO
+===============================================================================
+
+Questa pagina viene mostrata quando NON Ã¨ in corso una vacanza reale.
+
+In modalitÃ  Limbo non ha senso mostrare:
+
+- BAC
+- pulsanti per registrare bevute
+- classifica giornaliera
+- statistiche
+- pagina Vacanza corrente
+
+L'utente puÃ² solamente:
+
+1. consultare le vecchie vacanze;
+2. entrare nell'Admin.
+
+===============================================================================
+*/
+
+export default function StandbyPage() {
+    const router = useRouter()
+
+    return (
+        <main className={styles.page}>
+            <div className={styles.container}>
+
+                <div className={styles.badge}>
+                    STANDBY
+                </div>
+
+                <h1 className={styles.title}>
+                    Nessuna vacanza attiva
+                </h1>
+
+                <p className={styles.description}>
+                    L'app Ã¨ momentaneamente in pausa.
+                    Puoi comunque rivedere classifiche,
+                    premi, grafici e bevute delle vacanze passate.
+                </p>
+
+                <div className={styles.actions}>
+                    <button
+                        className={styles.primaryButton}
+                        onClick={() =>
+                            router.push('/vacanze')
+                        }
+                    >
+                        Vecchie vacanze
+                        <span>â†’</span>
+                    </button>
+
+                    <button
+                        className={styles.secondaryButton}
+                        onClick={() =>
+                            router.push('/admin')
+                        }
+                    >
+                        Admin
+                    </button>
+                </div>
+
+                <div className={styles.footer}>
+                    La prossima sessione comparirÃ  qui
+                    quando verrÃ  attivata.
+                </div>
+
+            </div>
+        </main>
+    )
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\admin\page.js ===
+'use client'
+
+import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { supabase } from '../../lib/supabase'
+import { TABLES } from '../../lib/tableNames'
+import styles from '../styles/form.module.css'
+
+export default function Admin() {
+    const router = useRouter()
+
+    // =========================================================================
+    // ACCESSO ADMIN
+    // =========================================================================
+
+    const [inputPassword, setInputPassword] = useState('')
+    const [isLogged, setIsLogged] = useState(false)
+    const [error, setError] = useState('')
+
+    // =========================================================================
+    // TAB
+    // =========================================================================
+
+    const [tab, setTab] = useState('drinks')
+
+    // =========================================================================
+    // DATI
+    // =========================================================================
+
+    const [drinks, setDrinks] = useState([])
+    const [phrases, setPhrases] = useState([])
+    const [vacanzaAttiva, setVacanzaAttiva] = useState(false)
+
+    // =========================================================================
+    // SESSIONI
+    // =========================================================================
+
+    const [vacations, setVacations] = useState([])
+
+    const [newVacation, setNewVacation] = useState({
+        title: '',
+        slug: '',
+        timezone: 'Europe/Rome',
+        startAt: '',
+        endAt: ''
+    })
+
+    const [sessionMessage, setSessionMessage] = useState('')
+    const [creatingSession, setCreatingSession] = useState(false)
+
+    // =========================================================================
+    // FORM NUOVO DRINK
+    // =========================================================================
+
+    const [newDrink, setNewDrink] = useState({
+        name: '',
+        emoji: '',
+        volume_ml: '',
+        perc_alc: '',
+        category: 'beer',
+        is_active: true
+    })
+
+    // =========================================================================
+    // FORM NUOVA FRASE
+    // =========================================================================
+
+    const [newPhrase, setNewPhrase] = useState({
+        category: 'SOBRIO',
+        text: '',
+        is_active: true
+    })
+
+    // =========================================================================
+    // PASSWORD ADMIN
+    // =========================================================================
+
+    const ADMIN_PASSWORD = '1234'
+
+    function handleLogin() {
+        if (inputPassword === ADMIN_PASSWORD) {
+            setIsLogged(true)
+            setError('')
+        } else {
+            setError('Password errata')
+        }
+    }
+
+    // =========================================================================
+    // CARICAMENTO DRINK
+    // =========================================================================
+
+    async function loadDrinks() {
+        const { data } = await supabase
+            .from(TABLES.drinks)
+            .select('*')
+            .order('id', { ascending: true })
+
+        setDrinks(data || [])
+    }
+
+    // =========================================================================
+    // CARICAMENTO FRASI
+    // =========================================================================
+
+    async function loadPhrases() {
+        const { data } = await supabase
+            .from(TABLES.phrases)
+            .select('*')
+            .order('id', { ascending: true })
+
+        setPhrases(data || [])
+    }
+
+    // =========================================================================
+    // CARICAMENTO SESSIONI
+    // =========================================================================
+
+    async function loadVacations() {
+        const { data, error } = await supabase
+            .from('vacations')
+            .select('*')
+            .order('created_at', {
+                ascending: false
+            })
+
+        if (error) {
+            console.error(
+                'Errore caricamento sessioni:',
+                error
+            )
+
+            return
+        }
+
+        setVacations(data || [])
+    }
+
+    // =========================================================================
+    // CARICAMENTO INIZIALE
+    // =========================================================================
+
+    useEffect(() => {
+        if (!isLogged) return
+
+        async function load() {
+            await loadDrinks()
+            await loadPhrases()
+            await loadVacations()
+
+            const { data: config } = await supabase
+                .from(TABLES.appConfig)
+                .select('*')
+                .eq('key', 'vacanza_attiva')
+                .single()
+
+            setVacanzaAttiva(
+                config?.value || false
+            )
+        }
+
+        load()
+    }, [isLogged])
+
+    // =========================================================================
+    // DRINK - MODIFICA LOCALE
+    // =========================================================================
+
+    function updateDrinkField(id, field, value) {
+        setDrinks((prev) =>
+            prev.map((drink) =>
+                drink.id === id
+                    ? {
+                        ...drink,
+                        [field]: value
+                    }
+                    : drink
+            )
+        )
+    }
+
+    // =========================================================================
+    // DRINK - SALVA
+    // =========================================================================
+
+    async function saveDrink(drink) {
+        await supabase
+            .from(TABLES.drinks)
+            .update({
+                name: drink.name,
+                emoji: drink.emoji,
+                volume_ml: Number(drink.volume_ml),
+                perc_alc: Number(drink.perc_alc),
+                category: drink.category,
+                is_active: drink.is_active
+            })
+            .eq('id', drink.id)
+
+        loadDrinks()
+    }
+
+    // =========================================================================
+    // DRINK - ATTIVA / DISATTIVA
+    // =========================================================================
+
+    async function toggleDrink(drink) {
+        await supabase
+            .from(TABLES.drinks)
+            .update({
+                is_active: !drink.is_active
+            })
+            .eq('id', drink.id)
+
+        loadDrinks()
+    }
+
+    // =========================================================================
+    // DRINK - AGGIUNGI
+    // =========================================================================
+
+    async function addDrink() {
+        if (
+            !newDrink.name ||
+            !newDrink.emoji ||
+            !newDrink.volume_ml ||
+            !newDrink.perc_alc ||
+            !newDrink.category
+        ) {
+            alert('Compila tutti i campi del drink')
+            return
+        }
+
+        await supabase
+            .from(TABLES.drinks)
+            .insert({
+                name: newDrink.name,
+                emoji: newDrink.emoji,
+                volume_ml: Number(newDrink.volume_ml),
+                perc_alc: Number(newDrink.perc_alc),
+                category: newDrink.category,
+                is_active: true
+            })
+
+        setNewDrink({
+            name: '',
+            emoji: '',
+            volume_ml: '',
+            perc_alc: '',
+            category: 'beer',
+            is_active: true
+        })
+
+        loadDrinks()
+    }
+
+    // =========================================================================
+    // FRASI - MODIFICA LOCALE
+    // =========================================================================
+
+    function updatePhraseField(id, field, value) {
+        setPhrases((prev) =>
+            prev.map((phrase) =>
+                phrase.id === id
+                    ? {
+                        ...phrase,
+                        [field]: value
+                    }
+                    : phrase
+            )
+        )
+    }
+
+    // =========================================================================
+    // FRASI - SALVA
+    // =========================================================================
+
+    async function savePhrase(phrase) {
+        await supabase
+            .from(TABLES.phrases)
+            .update({
+                category: phrase.category,
+                text: phrase.text,
+                is_active: phrase.is_active
+            })
+            .eq('id', phrase.id)
+
+        loadPhrases()
+    }
+
+    // =========================================================================
+    // FRASI - ATTIVA / DISATTIVA
+    // =========================================================================
+
+    async function togglePhrase(phrase) {
+        await supabase
+            .from(TABLES.phrases)
+            .update({
+                is_active: !phrase.is_active
+            })
+            .eq('id', phrase.id)
+
+        loadPhrases()
+    }
+
+    // =========================================================================
+    // FRASI - AGGIUNGI
+    // =========================================================================
+
+    async function addPhrase() {
+        if (!newPhrase.category || !newPhrase.text) {
+            alert('Compila tutti i campi della frase')
+            return
+        }
+
+        await supabase
+            .from(TABLES.phrases)
+            .insert({
+                category: newPhrase.category,
+                text: newPhrase.text,
+                is_active: true
+            })
+
+        setNewPhrase({
+            category: 'SOBRIO',
+            text: '',
+            is_active: true
+        })
+
+        loadPhrases()
+    }
+
+    // =========================================================================
+    // SESSIONI - CREA
+    // =========================================================================
+
+    async function createVacation() {
+        if (
+            !newVacation.title ||
+            !newVacation.slug
+        ) {
+            setSessionMessage(
+                'Titolo e slug sono obbligatori.'
+            )
+
+            return
+        }
+
+        setCreatingSession(true)
+        setSessionMessage('')
+
+        try {
+            const response = await fetch(
+                '/api/admin/vacations/create',
+                {
+                    method: 'POST',
+
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-admin-password': inputPassword
+                    },
+
+                    body: JSON.stringify({
+                        title: newVacation.title,
+                        slug: newVacation.slug,
+                        timezone: newVacation.timezone,
+
+                        startAt:
+                            newVacation.startAt ||
+                            null,
+
+                        endAt:
+                            newVacation.endAt ||
+                            null
+                    })
+                }
+            )
+
+            const result =
+                await response.json()
+
+            if (!response.ok) {
+                throw new Error(
+                    result.error ||
+                    'Errore creazione sessione'
+                )
+            }
+
+            setNewVacation({
+                title: '',
+                slug: '',
+                timezone: 'Europe/Rome',
+                startAt: '',
+                endAt: ''
+            })
+
+            setSessionMessage(
+                'Sessione creata correttamente âœ“'
+            )
+
+            await loadVacations()
+
+        } catch (error) {
+            console.error(error)
+
+            setSessionMessage(
+                error.message
+            )
+
+        } finally {
+            setCreatingSession(false)
+        }
+    }
+
+    // =========================================================================
+    // SESSIONI - ATTIVA
+    // =========================================================================
+
+    async function activateVacation(slug) {
+        const confirmed = window.confirm(
+            `Vuoi rendere attiva la sessione "${slug}"?`
+        )
+
+        if (!confirmed) return
+
+        setSessionMessage(
+            'Attivazione in corso...'
+        )
+
+        try {
+            const response = await fetch(
+                '/api/admin/vacations/activate',
+                {
+                    method: 'POST',
+
+                    headers: {
+                        'Content-Type':
+                            'application/json',
+
+                        'x-admin-password':
+                            inputPassword
+                    },
+
+                    body: JSON.stringify({
+                        slug
+                    })
+                }
+            )
+
+            const result =
+                await response.json()
+
+            if (!response.ok) {
+                throw new Error(
+                    result.error ||
+                    'Errore attivazione sessione'
+                )
+            }
+
+            setSessionMessage(
+                'Sessione attivata correttamente âœ“'
+            )
+
+            await loadVacations()
+
+            /*
+             * Aggiorniamo anche lo stato del vecchio
+             * flag mostrato in alto nell'Admin.
+             */
+            setVacanzaAttiva(true)
+
+        } catch (error) {
+            console.error(error)
+
+            setSessionMessage(
+                error.message
+            )
+        }
+    }
+
+
+    async function archiveVacation(slug) {
+        const confirmed = window.confirm(
+            `Vuoi davvero terminare e archiviare "${slug}"?\n\nL'app tornerÃ  in modalitÃ  Standby.`
+        )
+
+        if (!confirmed) return
+
+        setSessionMessage(
+            'Archiviazione in corso...'
+        )
+
+        try {
+            const response = await fetch(
+                '/api/admin/vacations/archive',
+                {
+                    method: 'POST',
+
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-admin-password': inputPassword
+                    },
+
+                    body: JSON.stringify({
+                        slug
+                    })
+                }
+            )
+
+            const result =
+                await response.json()
+
+            if (!response.ok) {
+                throw new Error(
+                    result.error ||
+                    'Errore archiviazione sessione'
+                )
+            }
+
+            setSessionMessage(
+                'Sessione archiviata correttamente âœ“'
+            )
+
+            setVacanzaAttiva(false)
+
+            await loadVacations()
+
+        } catch (error) {
+            console.error(error)
+
+            setSessionMessage(
+                error.message
+            )
+        }
+    }
+
+    // =========================================================================
+    // ATTIVA / DISATTIVA VACANZA
+    // =========================================================================
+
+    async function toggleVacanza() {
+        const newValue =
+            !vacanzaAttiva
+
+        await supabase
+            .from(TABLES.appConfig)
+            .update({
+                value: newValue
+            })
+            .eq(
+                'key',
+                'vacanza_attiva'
+            )
+
+        setVacanzaAttiva(
+            newValue
+        )
+    }
+
+    // =========================================================================
+    // LOGIN
+    // =========================================================================
+
+    if (!isLogged) {
+        return (
+            <main className={styles.page}>
+                <div className={styles.card}>
+
+                    <h1 className={styles.title}>
+                        Admin
+                    </h1>
+
+                    <button
+                        className={styles.button}
+                        onClick={() =>
+                            router.push('/home')
+                        }
+                        style={{
+                            marginBottom: '10px'
+                        }}
+                    >
+                        â† Torna alla Home
+                    </button>
+
+                    <input
+                        type="password"
+                        placeholder="Inserisci password"
+                        value={inputPassword}
+                        onChange={(e) =>
+                            setInputPassword(
+                                e.target.value
+                            )
+                        }
+                        className={styles.input}
+                    />
+
+                    <button
+                        onClick={handleLogin}
+                        className={styles.button}
+                    >
+                        Conferma
+                    </button>
+
+                    {error && (
+                        <p
+                            style={{
+                                color: '#ff4d4d',
+                                textAlign: 'center'
+                            }}
+                        >
+                            {error}
+                        </p>
+                    )}
+
+                </div>
+            </main>
+        )
+    }
+
+    // =========================================================================
+    // PANNELLO ADMIN
+    // =========================================================================
+
+    return (
+        <main className={styles.page}>
+            <div
+                className={styles.card}
+                style={{
+                    maxWidth: '900px',
+                    width: '95%',
+                    alignItems: 'stretch'
+                }}
+            >
+
+                {/* ============================================================
+                    HEADER
+                    ============================================================ */}
+
+                <h1 className={styles.title}>
+                    Admin Panel
+                </h1>
+
+                <button
+                    className={styles.button}
+                    onClick={() =>
+                        router.push('/home')
+                    }
+                    style={{
+                        marginBottom: '10px'
+                    }}
+                >
+                    â† Torna alla Home
+                </button>
+
+                {/* ============================================================
+                    ATTIVAZIONE PAGINA VACANZA
+                    ============================================================ */}
+
+                <div
+                    style={{
+                        marginBottom: '20px'
+                    }}
+                >
+                    <button
+                        onClick={toggleVacanza}
+                        className={styles.button}
+                    >
+                        Vacanza:{' '}
+
+                        {vacanzaAttiva
+                            ? 'ATTIVA ðŸŸ¢'
+                            : 'DISATTIVA ðŸ”´'}
+                    </button>
+                </div>
+
+                {/* ============================================================
+                    TAB
+                    ============================================================ */}
+
+                <div
+                    style={{
+                        display: 'flex',
+                        gap: '12px'
+                    }}
+                >
+                    <button
+                        className={styles.button}
+                        onClick={() =>
+                            setTab('drinks')
+                        }
+                        style={{
+                            opacity:
+                                tab === 'drinks'
+                                    ? 1
+                                    : 0.6
+                        }}
+                    >
+                        Drink
+                    </button>
+
+                    <button
+                        className={styles.button}
+                        onClick={() =>
+                            setTab('phrases')
+                        }
+                        style={{
+                            opacity:
+                                tab === 'phrases'
+                                    ? 1
+                                    : 0.6
+                        }}
+                    >
+                        Frasi
+                    </button>
+
+                    <button
+                        className={styles.button}
+                        onClick={() =>
+                            setTab('sessions')
+                        }
+                        style={{
+                            opacity:
+                                tab === 'sessions'
+                                    ? 1
+                                    : 0.6
+                        }}
+                    >
+                        Sessioni
+                    </button>
+                </div>
+
+                {/* ============================================================
+                    TAB DRINK
+                    ============================================================ */}
+
+                {tab === 'drinks' && (
+                    <>
+                        <h2
+                            style={{
+                                marginTop: '8px'
+                            }}
+                        >
+                            Aggiungi drink
+                        </h2>
+
+                        <input
+                            className={styles.input}
+                            placeholder="Nome"
+                            value={newDrink.name}
+                            onChange={(e) =>
+                                setNewDrink({
+                                    ...newDrink,
+                                    name:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <input
+                            className={styles.input}
+                            placeholder="Emoji"
+                            value={newDrink.emoji}
+                            onChange={(e) =>
+                                setNewDrink({
+                                    ...newDrink,
+                                    emoji:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <input
+                            className={styles.input}
+                            placeholder="Volume ml"
+                            type="number"
+                            value={
+                                newDrink.volume_ml
+                            }
+                            onChange={(e) =>
+                                setNewDrink({
+                                    ...newDrink,
+                                    volume_ml:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <input
+                            className={styles.input}
+                            placeholder="Percentuale alcol"
+                            type="number"
+                            value={
+                                newDrink.perc_alc
+                            }
+                            onChange={(e) =>
+                                setNewDrink({
+                                    ...newDrink,
+                                    perc_alc:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <select
+                            className={styles.input}
+                            value={
+                                newDrink.category
+                            }
+                            onChange={(e) =>
+                                setNewDrink({
+                                    ...newDrink,
+                                    category:
+                                        e.target.value
+                                })
+                            }
+                        >
+                            <option value="beer">
+                                beer
+                            </option>
+
+                            <option value="cocktail">
+                                cocktail
+                            </option>
+
+                            <option value="shot">
+                                shot
+                            </option>
+                        </select>
+
+                        <button
+                            className={styles.button}
+                            onClick={addDrink}
+                        >
+                            Aggiungi drink
+                        </button>
+
+                        <h2
+                            style={{
+                                marginTop: '16px'
+                            }}
+                        >
+                            Drink esistenti
+                        </h2>
+
+                        {drinks.map(
+                            (drink) => (
+                                <div
+                                    key={drink.id}
+                                    style={{
+                                        border:
+                                            '1px solid #2a2a2a',
+                                        borderRadius:
+                                            '12px',
+                                        padding:
+                                            '12px',
+                                        display:
+                                            'flex',
+                                        flexDirection:
+                                            'column',
+                                        gap:
+                                            '10px'
+                                    }}
+                                >
+                                    <input
+                                        className={
+                                            styles.input
+                                        }
+                                        value={
+                                            drink.name
+                                        }
+                                        onChange={(e) =>
+                                            updateDrinkField(
+                                                drink.id,
+                                                'name',
+                                                e.target.value
+                                            )
+                                        }
+                                    />
+
+                                    <input
+                                        className={
+                                            styles.input
+                                        }
+                                        value={
+                                            drink.emoji ||
+                                            ''
+                                        }
+                                        onChange={(e) =>
+                                            updateDrinkField(
+                                                drink.id,
+                                                'emoji',
+                                                e.target.value
+                                            )
+                                        }
+                                    />
+
+                                    <input
+                                        className={
+                                            styles.input
+                                        }
+                                        type="number"
+                                        value={
+                                            drink.volume_ml
+                                        }
+                                        onChange={(e) =>
+                                            updateDrinkField(
+                                                drink.id,
+                                                'volume_ml',
+                                                e.target.value
+                                            )
+                                        }
+                                    />
+
+                                    <input
+                                        className={
+                                            styles.input
+                                        }
+                                        type="number"
+                                        value={
+                                            drink.perc_alc
+                                        }
+                                        onChange={(e) =>
+                                            updateDrinkField(
+                                                drink.id,
+                                                'perc_alc',
+                                                e.target.value
+                                            )
+                                        }
+                                    />
+
+                                    <select
+                                        className={
+                                            styles.input
+                                        }
+                                        value={
+                                            drink.category ||
+                                            'beer'
+                                        }
+                                        onChange={(e) =>
+                                            updateDrinkField(
+                                                drink.id,
+                                                'category',
+                                                e.target.value
+                                            )
+                                        }
+                                    >
+                                        <option value="beer">
+                                            beer
+                                        </option>
+
+                                        <option value="cocktail">
+                                            cocktail
+                                        </option>
+
+                                        <option value="shot">
+                                            shot
+                                        </option>
+                                    </select>
+
+                                    <div
+                                        style={{
+                                            display:
+                                                'flex',
+                                            gap:
+                                                '10px'
+                                        }}
+                                    >
+                                        <button
+                                            className={
+                                                styles.button
+                                            }
+                                            onClick={() =>
+                                                saveDrink(
+                                                    drink
+                                                )
+                                            }
+                                        >
+                                            Salva
+                                        </button>
+
+                                        <button
+                                            className={
+                                                styles.button
+                                            }
+                                            onClick={() =>
+                                                toggleDrink(
+                                                    drink
+                                                )
+                                            }
+                                        >
+                                            {drink.is_active
+                                                ? 'Disattiva'
+                                                : 'Attiva'}
+                                        </button>
+                                    </div>
+                                </div>
+                            )
+                        )}
+                    </>
+                )}
+
+                {/* ============================================================
+                    TAB FRASI
+                    ============================================================ */}
+
+                {tab === 'phrases' && (
+                    <>
+                        <h2
+                            style={{
+                                marginTop: '8px'
+                            }}
+                        >
+                            Aggiungi frase
+                        </h2>
+
+                        <select
+                            className={styles.input}
+                            value={
+                                newPhrase.category
+                            }
+                            onChange={(e) =>
+                                setNewPhrase({
+                                    ...newPhrase,
+                                    category:
+                                        e.target.value
+                                })
+                            }
+                        >
+                            <option value="SOBRIO">
+                                SOBRIO
+                            </option>
+
+                            <option value="MEDIO BAC">
+                                MEDIO BAC
+                            </option>
+
+                            <option value="ALTO BAC">
+                                ALTO BAC
+                            </option>
+
+                            <option value="LEGGENDA">
+                                LEGGENDA
+                            </option>
+
+                            <option value="BIRRA">
+                                BIRRA
+                            </option>
+
+                            <option value="COCKTAIL">
+                                COCKTAIL
+                            </option>
+                        </select>
+
+                        <input
+                            className={styles.input}
+                            placeholder="Testo frase"
+                            value={
+                                newPhrase.text
+                            }
+                            onChange={(e) =>
+                                setNewPhrase({
+                                    ...newPhrase,
+                                    text:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <button
+                            className={styles.button}
+                            onClick={addPhrase}
+                        >
+                            Aggiungi frase
+                        </button>
+
+                        <h2
+                            style={{
+                                marginTop: '16px'
+                            }}
+                        >
+                            Frasi esistenti
+                        </h2>
+
+                        {phrases.map(
+                            (phrase) => (
+                                <div
+                                    key={
+                                        phrase.id
+                                    }
+                                    style={{
+                                        border:
+                                            '1px solid #2a2a2a',
+                                        borderRadius:
+                                            '12px',
+                                        padding:
+                                            '12px',
+                                        display:
+                                            'flex',
+                                        flexDirection:
+                                            'column',
+                                        gap:
+                                            '10px'
+                                    }}
+                                >
+                                    <select
+                                        className={
+                                            styles.input
+                                        }
+                                        value={
+                                            phrase.category
+                                        }
+                                        onChange={(e) =>
+                                            updatePhraseField(
+                                                phrase.id,
+                                                'category',
+                                                e.target.value
+                                            )
+                                        }
+                                    >
+                                        <option value="SOBRIO">
+                                            SOBRIO
+                                        </option>
+
+                                        <option value="MEDIO BAC">
+                                            MEDIO BAC
+                                        </option>
+
+                                        <option value="ALTO BAC">
+                                            ALTO BAC
+                                        </option>
+
+                                        <option value="LEGGENDA">
+                                            LEGGENDA
+                                        </option>
+
+                                        <option value="BIRRA">
+                                            BIRRA
+                                        </option>
+
+                                        <option value="COCKTAIL">
+                                            COCKTAIL
+                                        </option>
+                                    </select>
+
+                                    <input
+                                        className={
+                                            styles.input
+                                        }
+                                        value={
+                                            phrase.text
+                                        }
+                                        onChange={(e) =>
+                                            updatePhraseField(
+                                                phrase.id,
+                                                'text',
+                                                e.target.value
+                                            )
+                                        }
+                                    />
+
+                                    <div
+                                        style={{
+                                            display:
+                                                'flex',
+                                            gap:
+                                                '10px'
+                                        }}
+                                    >
+                                        <button
+                                            className={
+                                                styles.button
+                                            }
+                                            onClick={() =>
+                                                savePhrase(
+                                                    phrase
+                                                )
+                                            }
+                                        >
+                                            Salva
+                                        </button>
+
+                                        <button
+                                            className={
+                                                styles.button
+                                            }
+                                            onClick={() =>
+                                                togglePhrase(
+                                                    phrase
+                                                )
+                                            }
+                                        >
+                                            {phrase.is_active
+                                                ? 'Disattiva'
+                                                : 'Attiva'}
+                                        </button>
+                                    </div>
+                                </div>
+                            )
+                        )}
+                    </>
+                )}
+
+                {/* ============================================================
+                    TAB SESSIONI
+                    ============================================================ */}
+
+                {tab === 'sessions' && (
+                    <>
+                        <h2
+                            style={{
+                                marginTop: '8px'
+                            }}
+                        >
+                            Nuova sessione
+                        </h2>
+
+                        <p
+                            style={{
+                                opacity: 0.7,
+                                marginTop: 0
+                            }}
+                        >
+                            Crea una nuova vacanza.
+                            La sessione verrÃ  creata
+                            inizialmente come DRAFT e
+                            non sarÃ  ancora attiva.
+                        </p>
+
+                        <input
+                            className={styles.input}
+                            placeholder="Titolo â€” es. IBIZA 2027"
+                            value={
+                                newVacation.title
+                            }
+                            onChange={(e) =>
+                                setNewVacation({
+                                    ...newVacation,
+                                    title:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <input
+                            className={styles.input}
+                            placeholder="Slug â€” es. ibiza_2027"
+                            value={
+                                newVacation.slug
+                            }
+                            onChange={(e) =>
+                                setNewVacation({
+                                    ...newVacation,
+
+                                    slug:
+                                        e.target.value
+                                            .toLowerCase()
+                                            .replace(
+                                                /[^a-z0-9_]/g,
+                                                '_'
+                                            )
+                                })
+                            }
+                        />
+
+                        <input
+                            className={styles.input}
+                            placeholder="Timezone"
+                            value={
+                                newVacation.timezone
+                            }
+                            onChange={(e) =>
+                                setNewVacation({
+                                    ...newVacation,
+
+                                    timezone:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <label
+                            style={{
+                                opacity: 0.7,
+                                fontSize: '13px',
+                                marginTop: '5px'
+                            }}
+                        >
+                            Inizio vacanza
+                        </label>
+
+                        <input
+                            className={styles.input}
+                            type="datetime-local"
+                            value={
+                                newVacation.startAt
+                            }
+                            onChange={(e) =>
+                                setNewVacation({
+                                    ...newVacation,
+
+                                    startAt:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <label
+                            style={{
+                                opacity: 0.7,
+                                fontSize: '13px',
+                                marginTop: '5px'
+                            }}
+                        >
+                            Fine vacanza
+                        </label>
+
+                        <input
+                            className={styles.input}
+                            type="datetime-local"
+                            value={
+                                newVacation.endAt
+                            }
+                            onChange={(e) =>
+                                setNewVacation({
+                                    ...newVacation,
+
+                                    endAt:
+                                        e.target.value
+                                })
+                            }
+                        />
+
+                        <button
+                            className={styles.button}
+                            onClick={
+                                createVacation
+                            }
+                            disabled={
+                                creatingSession
+                            }
+                        >
+                            {creatingSession
+                                ? 'Creazione...'
+                                : 'Crea sessione'}
+                        </button>
+
+                        {sessionMessage && (
+                            <div
+                                style={{
+                                    marginTop:
+                                        '10px',
+                                    padding:
+                                        '12px',
+                                    border:
+                                        '1px solid #2a2a2a',
+                                    borderRadius:
+                                        '12px'
+                                }}
+                            >
+                                {sessionMessage}
+                            </div>
+                        )}
+
+                        <h2
+                            style={{
+                                marginTop: '28px'
+                            }}
+                        >
+                            Sessioni esistenti
+                        </h2>
+
+                        {vacations.map(
+                            (vacation) => (
+                                <div
+                                    key={
+                                        vacation.id
+                                    }
+                                    style={{
+                                        border:
+                                            '1px solid #2a2a2a',
+                                        borderRadius:
+                                            '12px',
+                                        padding:
+                                            '14px',
+                                        marginBottom:
+                                            '10px'
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            fontSize:
+                                                '18px',
+                                            fontWeight:
+                                                '600'
+                                        }}
+                                    >
+                                        {
+                                            vacation.title
+                                        }
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            marginTop:
+                                                '5px',
+                                            opacity:
+                                                0.65,
+                                            fontSize:
+                                                '13px'
+                                        }}
+                                    >
+                                        {
+                                            vacation.slug
+                                        }
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            marginTop:
+                                                '10px',
+                                            fontSize:
+                                                '13px'
+                                        }}
+                                    >
+                                        Stato:{' '}
+
+                                        <strong>
+                                            {
+                                                vacation.status
+                                                    ?.toUpperCase()
+                                            }
+                                        </strong>
+                                    </div>
+
+                                    {/* =========================================
+                                        PULSANTE RENDI ATTIVA
+
+                                        Compare solamente sulle sessioni DRAFT.
+                                        ========================================= */}
+
+                                    {vacation.status === 'draft' && (
+                                        <button
+                                            className={
+                                                styles.button
+                                            }
+                                            style={{
+                                                marginTop:
+                                                    '12px'
+                                            }}
+                                            onClick={() =>
+                                                activateVacation(
+                                                    vacation.slug
+                                                )
+                                            }
+                                        >
+                                            Rendi attiva
+                                        </button>
+                                    )}
+
+                                    {vacation.status === 'active' && (
+                                        <button
+                                            className={styles.button}
+                                            style={{
+                                                marginTop: '12px'
+                                            }}
+                                            onClick={() =>
+                                                archiveVacation(
+                                                    vacation.slug
+                                                )
+                                            }
+                                        >
+                                            Termina e archivia
+                                        </button>
+                                    )}
+
+                                </div>
+                            )
+                        )}
+
+
+
+                        {vacations.length === 0 && (
+                            <p
+                                style={{
+                                    opacity: 0.6
+                                }}
+                            >
+                                Nessuna sessione presente.
+                            </p>
+                        )}
+
+                    </>
+                )}
+
+            </div>
+        </main>
+    )
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\api\admin\vacations\activate\route.js ===
+import { NextResponse } from 'next/server'
+import { supabaseAdmin } from '../../../../../lib/supabaseAdmin'
+
+export async function POST(request) {
+    const adminPassword =
+        request.headers.get(
+            'x-admin-password'
+        )
+
+    if (
+        adminPassword !==
+        process.env.ADMIN_PASSWORD
+    ) {
+        return NextResponse.json(
+            {
+                error: 'Non autorizzato'
+            },
+            {
+                status: 401
+            }
+        )
+    }
+
+    try {
+        const {
+            slug
+        } =
+            await request.json()
+
+        if (!slug) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Slug obbligatorio'
+                },
+                {
+                    status: 400
+                }
+            )
+        }
+
+        /*
+         * Controlliamo che la sessione esista.
+         */
+        const {
+            data: vacation,
+            error: vacationError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .select('*')
+                .eq('slug', slug)
+                .single()
+
+        if (vacationError) {
+            throw vacationError
+        }
+
+        if (
+            vacation.status !==
+            'draft'
+        ) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Solo una sessione DRAFT puÃ² essere attivata'
+                },
+                {
+                    status: 400
+                }
+            )
+        }
+
+        /*
+         * Per sicurezza disattiviamo eventuali
+         * altre sessioni ACTIVE.
+         */
+        const {
+            error: resetError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .update({
+                    status: 'draft'
+                })
+                .eq(
+                    'status',
+                    'active'
+                )
+
+        if (resetError) {
+            throw resetError
+        }
+
+        /*
+         * Rendiamo attiva la sessione scelta.
+         */
+        const {
+            error: activateError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .update({
+                    status: 'active'
+                })
+                .eq(
+                    'slug',
+                    slug
+                )
+
+        if (activateError) {
+            throw activateError
+        }
+
+        /*
+         * Salviamo anche lo slug della sessione attiva
+         * dentro app_config.
+         */
+        const {
+            error: configError
+        } =
+            await supabaseAdmin
+                .from('app_config')
+                .update({
+                    value: true,
+                    text_value: slug
+                })
+                .eq(
+                    'key',
+                    'active_vacation_slug'
+                )
+
+        if (configError) {
+            throw configError
+        }
+
+        /*
+         * Manteniamo compatibilitÃ  con
+         * il vecchio flag vacanza_attiva.
+         */
+        const {
+            error: oldConfigError
+        } =
+            await supabaseAdmin
+                .from('app_config')
+                .update({
+                    value: true
+                })
+                .eq(
+                    'key',
+                    'vacanza_attiva'
+                )
+
+        if (oldConfigError) {
+            throw oldConfigError
+        }
+
+        return NextResponse.json({
+            success: true,
+            slug
+        })
+
+    } catch (error) {
+        console.error(
+            'Errore attivazione sessione:',
+            error
+        )
+
+        return NextResponse.json(
+            {
+                error:
+                    error.message ||
+                    'Errore durante lâ€™attivazione'
+            },
+            {
+                status: 500
+            }
+        )
+    }
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\api\admin\vacations\archive\route.js ===
+import { NextResponse } from 'next/server'
+import { supabaseAdmin } from '../../../../../lib/supabaseAdmin'
+
+export async function POST(request) {
+    const adminPassword =
+        request.headers.get(
+            'x-admin-password'
+        )
+
+    if (
+        adminPassword !==
+        process.env.ADMIN_PASSWORD
+    ) {
+        return NextResponse.json(
+            {
+                error: 'Non autorizzato'
+            },
+            {
+                status: 401
+            }
+        )
+    }
+
+    try {
+        const {
+            slug
+        } = await request.json()
+
+        if (!slug) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Slug obbligatorio'
+                },
+                {
+                    status: 400
+                }
+            )
+        }
+
+        // -------------------------------------------------------------
+        // CONTROLLIAMO LA SESSIONE
+        // -------------------------------------------------------------
+
+        const {
+            data: vacation,
+            error: vacationError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .select('*')
+                .eq(
+                    'slug',
+                    slug
+                )
+                .single()
+
+        if (vacationError) {
+            throw vacationError
+        }
+
+        if (
+            vacation.status !==
+            'active'
+        ) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Solo una sessione ACTIVE puÃ² essere archiviata'
+                },
+                {
+                    status: 400
+                }
+            )
+        }
+
+        // -------------------------------------------------------------
+        // ARCHIVIAMO LA SESSIONE
+        // -------------------------------------------------------------
+
+        const {
+            error: archiveError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .update({
+                    status:
+                        'archived'
+                })
+                .eq(
+                    'slug',
+                    slug
+                )
+
+        if (archiveError) {
+            throw archiveError
+        }
+
+        // -------------------------------------------------------------
+        // RIMUOVIAMO LA SESSIONE ATTIVA
+        // -------------------------------------------------------------
+
+        const {
+            error: configError
+        } =
+            await supabaseAdmin
+                .from('app_config')
+                .update({
+                    value: false,
+                    text_value: null
+                })
+                .eq(
+                    'key',
+                    'active_vacation_slug'
+                )
+
+        if (configError) {
+            throw configError
+        }
+
+        // -------------------------------------------------------------
+        // VECCHIO FLAG VACANZA
+        // -------------------------------------------------------------
+
+        const {
+            error: oldConfigError
+        } =
+            await supabaseAdmin
+                .from('app_config')
+                .update({
+                    value: false
+                })
+                .eq(
+                    'key',
+                    'vacanza_attiva'
+                )
+
+        if (oldConfigError) {
+            throw oldConfigError
+        }
+
+        return NextResponse.json({
+            success: true,
+            slug
+        })
+
+    } catch (error) {
+        console.error(
+            'Errore archiviazione sessione:',
+            error
+        )
+
+        return NextResponse.json(
+            {
+                error:
+                    error.message ||
+                    'Errore durante lâ€™archiviazione'
+            },
+            {
+                status: 500
+            }
+        )
+    }
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\api\admin\vacations\create\route.js ===
+import { NextResponse } from 'next/server'
+import { supabaseAdmin } from '../../../../../lib/supabaseAdmin'
+
+export async function POST(request) {
+    const adminPassword =
+        request.headers.get('x-admin-password')
+
+    if (
+        adminPassword !==
+        process.env.ADMIN_PASSWORD
+    ) {
+        return NextResponse.json(
+            {
+                error: 'Non autorizzato'
+            },
+            {
+                status: 401
+            }
+        )
+    }
+    try {
+        const body =
+            await request.json()
+
+        const {
+            title,
+            slug,
+            timezone = 'Europe/Rome',
+            startAt,
+            endAt
+        } = body
+
+        // ------------------------------------------------------------------------
+        // VALIDAZIONE DATI
+        // ------------------------------------------------------------------------
+
+        if (!title || !slug) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Titolo e slug sono obbligatori'
+                },
+                {
+                    status: 400
+                }
+            )
+        }
+
+        /*
+         * Lo slug viene utilizzato anche
+         * nei nomi delle tabelle.
+         *
+         * Consentiamo solamente:
+         *
+         * - lettere minuscole
+         * - numeri
+         * - underscore
+         */
+        if (
+            !/^[a-z0-9_]+$/.test(
+                slug
+            )
+        ) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Slug non valido'
+                },
+                {
+                    status: 400
+                }
+            )
+        }
+
+        // ------------------------------------------------------------------------
+        // NOMI DELLE TABELLE
+        // ------------------------------------------------------------------------
+
+        const usersTable =
+            `users_${slug}`
+
+        const drinkLogsTable =
+            `drink_logs_${slug}`
+
+        const dailyBacPeaksTable =
+            `daily_bac_peaks_${slug}`
+
+        // ------------------------------------------------------------------------
+        // CONTROLLO SESSIONE GIÃ€ ESISTENTE
+        // ------------------------------------------------------------------------
+
+        const {
+            data: existingVacation,
+            error: existingError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .select('id, slug')
+                .eq(
+                    'slug',
+                    slug
+                )
+                .maybeSingle()
+
+        if (existingError) {
+            throw existingError
+        }
+
+        if (existingVacation) {
+            return NextResponse.json(
+                {
+                    error:
+                        'Esiste giÃ  una sessione con questo slug'
+                },
+                {
+                    status: 409
+                }
+            )
+        }
+
+        // ------------------------------------------------------------------------
+        // CREAZIONE TABELLE
+        // ------------------------------------------------------------------------
+
+        /*
+         * Chiamiamo la funzione Postgres:
+         *
+         *     create_vacation_tables()
+         *
+         * che crea:
+         *
+         * users_<slug>
+         * drink_logs_<slug>
+         * daily_bac_peaks_<slug>
+         */
+        const {
+            error: tablesError
+        } =
+            await supabaseAdmin
+                .rpc(
+                    'create_vacation_tables',
+                    {
+                        p_slug:
+                            slug
+                    }
+                )
+
+        if (tablesError) {
+            throw tablesError
+        }
+
+        // ------------------------------------------------------------------------
+        // CREAZIONE RECORD VACATION
+        // ------------------------------------------------------------------------
+
+        const {
+            data: vacation,
+            error: vacationError
+        } =
+            await supabaseAdmin
+                .from('vacations')
+                .insert({
+                    title,
+                    slug,
+                    timezone,
+
+                    start_at:
+                        startAt ||
+                        null,
+
+                    end_at:
+                        endAt ||
+                        null,
+
+                    status:
+                        'draft',
+
+                    users_table:
+                        usersTable,
+
+                    drink_logs_table:
+                        drinkLogsTable,
+
+                    daily_bac_peaks_table:
+                        dailyBacPeaksTable
+                })
+                .select()
+                .single()
+
+        if (vacationError) {
+            throw vacationError
+        }
+
+        // ------------------------------------------------------------------------
+        // RISPOSTA
+        // ------------------------------------------------------------------------
+
+        return NextResponse.json(
+            {
+                success: true,
+                vacation
+            },
+            {
+                status: 201
+            }
+        )
+
+    } catch (error) {
+        console.error(
+            'Errore creazione sessione:',
+            error
+        )
+
+        return NextResponse.json(
+            {
+                error:
+                    error.message ||
+                    'Errore durante la creazione della sessione'
+            },
+            {
+                status: 500
+            }
+        )
+    }
+}
+=== C:\Users\Utente\OneDrive\Documenti\Applicazioni\beviaml\beviaml-app\app\api\keep-alive\route.js ===
+import { NextResponse } from 'next/server'
+import { supabaseAdmin } from '../../../lib/supabaseAdmin'
+
+export async function GET(request) {
+    const authHeader =
+        request.headers.get('authorization')
+
+    if (
+        authHeader !==
+        `Bearer ${process.env.CRON_SECRET}`
+    ) {
+        return NextResponse.json(
+            { error: 'Non autorizzato' },
+            { status: 401 }
+        )
+    }
+
+    try {
+
+        // ================================================================
+        // KEEP ALIVE 1
+        // Equivalente a:
+        //
+        // insert into keep_alive default values;
+        // ================================================================
+
+        const {
+            error: insertError
+        } =
+            await supabaseAdmin
+                .from('keep_alive')
+                .insert({})
+
+        if (insertError) {
+            throw insertError
+        }
+
+
+        // ================================================================
+        // KEEP ALIVE 2
+        // Equivalente a:
+        //
+        // select *
+        // from keep_alive
+        // order by created_at desc
+        // limit 10;
+        // ================================================================
+
+        const {
+            data: recentRows,
+            error: selectError
+        } =
+            await supabaseAdmin
+                .from('keep_alive')
+                .select('*')
+                .order(
+                    'created_at',
+                    { ascending: false }
+                )
+                .limit(10)
+
+        if (selectError) {
+            throw selectError
+        }
+
+
+        // ================================================================
+        // KEEP ALIVE 3
+        // Elimina le righe piÃ¹ vecchie di 30 giorni
+        // ================================================================
+
+        const thirtyDaysAgo =
+            new Date(
+                Date.now() -
+                30 * 24 * 60 * 60 * 1000
+            ).toISOString()
+
+        const {
+            error: deleteError
+        } =
+            await supabaseAdmin
+                .from('keep_alive')
+                .delete()
+                .lt(
+                    'created_at',
+                    thirtyDaysAgo
+                )
+
+        if (deleteError) {
+            throw deleteError
+        }
+
+
+        // ================================================================
+        // RISULTATO
+        // ================================================================
+
+        return NextResponse.json({
+            success: true,
+            message:
+                'Keep alive completato',
+            recentRows:
+                recentRows?.length || 0
+        })
+
+    } catch (error) {
+        console.error(
+            'Errore keep alive:',
+            error
+        )
+
+        return NextResponse.json(
+            {
+                success: false,
+                error:
+                    error.message ||
+                    'Errore keep alive'
+            },
+            {
+                status: 500
+            }
+        )
+    }
+}

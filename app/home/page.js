@@ -1,864 +1,835 @@
 'use client'
 
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '../../lib/supabase'
-import { TABLES, getVacationTables } from '../../lib/tableNames'
+import BacGauge from '../../components/BacGaugeRound'
 import BottomNav from '../../components/BottomNav'
-import styles from './home.module.css'
+import {
+  TABLES,
+  getVacationTables
+} from '../../lib/tableNames'
 
-const HOURS_AGO_OPTIONS = [
-  { label: 'Adesso', value: 0 },
-  { label: '1h fa', value: 1 },
-  { label: '2h fa', value: 2 },
-  { label: '3h fa', value: 3 },
-  { label: '4h fa', value: 4 },
-  { label: '5h fa', value: 5 },
-]
+/*
+===============================================================================
+HOMEPAGE BEVIAML
+===============================================================================
 
-export default function Home() {
+Questa pagina mostra:
+1. Il nome dell'utente e le opzioni per cambiare profilo o vedere le vacanze passate.
+2. Il tachimetro con il valore stimato di alcolemia (BAC) e il tempo per tornare sobrio.
+3. Una frase ironica in base alla fascia alcolica raggiunta.
+4. La pulsantiera per registrare birre, drink/cocktail, shot e le bevute personali.
+5. La possibilità di registrare una bevuta anche in ritardo (da 1 a 12 ore fa).
+6. L'ultimo drink registrato oggi (con possibilità di annullarlo se inserito per errore).
+
+===============================================================================
+*/
+
+export default function HomePage() {
   const router = useRouter()
 
-  // ==========================================================================
-  // SESSIONE ATTIVA
-  // ==========================================================================
+  // ============================================================================
+  // STATO UTENTE E SESSIONE
+  // ============================================================================
 
+  const [user, setUser] = useState(null)
   const [sessionTables, setSessionTables] = useState(null)
   const [sessionResolved, setSessionResolved] = useState(false)
   const [vacationTimezone, setVacationTimezone] = useState('Europe/Rome')
 
-  // ==========================================================================
-  // STATO DELLA PAGINA
-  // ==========================================================================
+  // ============================================================================
+  // STATO BEVANDE E REGISTRAZIONI
+  // ============================================================================
 
   const [drinks, setDrinks] = useState([])
   const [logs, setLogs] = useState([])
-  const [user, setUser] = useState(null)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [vacanzaAttiva, setVacanzaAttiva] = useState(false)
   const [phrases, setPhrases] = useState([])
 
-  // ==========================================================================
-  // STATI INTERAZIONE & TEMPO REALE
-  // ==========================================================================
+  // ============================================================================
+  // STATO ALCOLEMIA E FRASE
+  // ============================================================================
 
-  const [hoursAgo, setHoursAgo] = useState(0)
-  const [isSavingDrink, setIsSavingDrink] = useState(false)
-  const [toastMessage, setToastMessage] = useState('')
-  const [nowTs, setNowTs] = useState(() => Date.now())
-  const toastTimerRef = useRef(null)
+  const [bac, setBac] = useState(0)
+  const [soberText, setSoberText] = useState('')
+  const [currentPhrase, setCurrentPhrase] = useState('')
+  const [currentCategory, setCurrentCategory] = useState('')
 
-  function showToast(msg) {
-    setToastMessage(msg)
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-    toastTimerRef.current = setTimeout(() => {
-      setToastMessage('')
-    }, 2200)
-  }
+  // ============================================================================
+  // STATO MODALE / PANNELO SELEZIONE BEVANDA
+  // ============================================================================
 
-  // ==========================================================================
-  // TIMER LIVE (OGNI 30s)
-  // ==========================================================================
+  const [activeDrinkType, setActiveDrinkType] = useState(null) // 'beer' | 'cocktail' | 'shot' | 'mine' | null
+  const [delayHours, setDelayHours] = useState(0) // 0 = Adesso, 1..12 = ore fa
+  const [isSaving, setIsSaving] = useState(false)
 
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setNowTs(Date.now())
-    }, 30000)
-
-    return () => clearInterval(interval)
-  }, [])
-
-  // ==========================================================================
-  // CALCOLO BAC
-  // ==========================================================================
-
-  function calculateBAC(userObj, bacDrinksList, atTime = Date.now()) {
-    const K = 0.15
-    const LOOKBACK_HOURS = 12
-    const LOOKBACK_MS = LOOKBACK_HOURS * 60 * 60 * 1000
-
-    const weightKg = Number(userObj.weightKg)
-    const heightCm = Number(userObj.heightCm)
-    const heightM = heightCm / 100
-    const bmi = weightKg / (heightM * heightM)
-
-    let r = 1.0181 - 0.01213 * bmi
-    r = Math.max(0.45, Math.min(0.85, r))
-
-    const validDrinks = bacDrinksList
-      .filter((drink) => {
-        const diff = atTime - drink.timestamp
-        return diff >= 0 && diff <= LOOKBACK_MS
-      })
-      .sort((a, b) => a.timestamp - b.timestamp)
-
-    if (validDrinks.length === 0) {
-      return 0
-    }
-
-    let bac = 0
-    let lastTimestamp = validDrinks[0].timestamp
-
-    for (let i = 0; i < validDrinks.length; i++) {
-      const drink = validDrinks[i]
-
-      if (i > 0) {
-        const hoursPassed = (drink.timestamp - lastTimestamp) / 3600000
-        bac = Math.max(0, bac - K * hoursPassed)
-      }
-
-      const grams = drink.volumeMl * (drink.abv / 100) * 0.789
-      const deltaBAC = grams / (r * weightKg)
-      bac += deltaBAC
-      lastTimestamp = drink.timestamp
-    }
-
-    const finalHoursPassed = (atTime - lastTimestamp) / 3600000
-    bac = Math.max(0, bac - K * finalHoursPassed)
-
-    return Math.max(0, bac)
-  }
-
-  // ==========================================================================
-  // TIMEZONE & GIORNATA 08:00 -> 08:00
-  // ==========================================================================
-
-  function getZonedParts(dateInput, timeZone) {
-    const d = new Date(dateInput)
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).formatToParts(d)
-
-    const map = {}
-    for (const p of parts) {
-      map[p.type] = p.value
-    }
-
-    return {
-      year: Number(map.year),
-      month: Number(map.month),
-      day: Number(map.day),
-      hour: Number(map.hour === '24' ? '0' : map.hour),
-      minute: Number(map.minute),
-      second: Number(map.second),
-    }
-  }
-
-  function zonedWallTimeToUtc(year, month, day, hour, minute, second, timeZone) {
-    const utcGuess = Date.UTC(year, month - 1, day, hour, minute, second)
-    const zonedAtGuess = getZonedParts(utcGuess, timeZone)
-    const asIfUtc = Date.UTC(
-      zonedAtGuess.year,
-      zonedAtGuess.month - 1,
-      zonedAtGuess.day,
-      zonedAtGuess.hour,
-      zonedAtGuess.minute,
-      zonedAtGuess.second
-    )
-    const offsetMs = asIfUtc - utcGuess
-    return new Date(utcGuess - offsetMs)
-  }
-
-  function getDayBoundsInTimezone(dateInput, timeZone) {
-    const p = getZonedParts(dateInput, timeZone)
-    const baseUtc = new Date(Date.UTC(p.year, p.month - 1, p.day))
-    if (p.hour < 8) {
-      baseUtc.setUTCDate(baseUtc.getUTCDate() - 1)
-    }
-
-    const startYear = baseUtc.getUTCFullYear()
-    const startMonth = baseUtc.getUTCMonth() + 1
-    const startDay = baseUtc.getUTCDate()
-
-    const nextUtc = new Date(Date.UTC(startYear, startMonth - 1, startDay + 1))
-    const endYear = nextUtc.getUTCFullYear()
-    const endMonth = nextUtc.getUTCMonth() + 1
-    const endDay = nextUtc.getUTCDate()
-
-    const start = zonedWallTimeToUtc(startYear, startMonth, startDay, 8, 0, 0, timeZone)
-    const end = zonedWallTimeToUtc(endYear, endMonth, endDay, 8, 0, 0, timeZone)
-
-    return { start, end }
-  }
-
-  // ==========================================================================
-  // CONVERSIONE LOG -> FORMATO BAC
-  // ==========================================================================
-
-  function buildBACDrinksFromLogs(logsList, drinksList = drinks) {
-    const result = []
-    for (const log of logsList) {
-      const drink = drinksList.find((d) => String(d.id) === String(log.drink_id))
-      if (!drink) continue
-
-      result.push({
-        volumeMl: drink.volume_ml,
-        abv: drink.perc_alc,
-        timestamp: new Date(log.created_at).getTime(),
-      })
-    }
-    return result
-  }
-
-  // ==========================================================================
-  // STATO UTILIZZATO PER LE FRASI
-  // ==========================================================================
-
-  function getState(currentBac, currentNow) {
-    const THREE_HOURS_MS = 3 * 60 * 60 * 1000
-    let beerCount = 0
-    let cocktailCount = 0
-
-    for (const log of logs) {
-      const logTime = new Date(log.created_at).getTime()
-      const diff = currentNow - logTime
-      if (diff < 0 || diff > THREE_HOURS_MS) continue
-
-      const drink = drinks.find((d) => String(d.id) === String(log.drink_id))
-      if (!drink) continue
-
-      const category = drink.category?.trim().toLowerCase()
-      if (category === 'beer') beerCount++
-      if (category === 'cocktail') cocktailCount++
-    }
-
-    if (beerCount >= 4) return 'BIRRA'
-    if (cocktailCount >= 4) return 'COCKTAIL'
-    if (currentBac < 0.2) return 'SOBRIO'
-    if (currentBac < 0.6) return 'MEDIO BAC'
-    if (currentBac < 1.2) return 'ALTO BAC'
-    return 'LEGGENDA'
-  }
-
-  // ==========================================================================
-  // STATO VISIVO BAC
-  // ==========================================================================
-
-  function getBACVisualState(currentBac) {
-    if (currentBac < 0.2) {
-      return { label: 'SOBRIO', className: styles.statusSober }
-    }
-    if (currentBac < 0.6) {
-      return { label: 'MEDIO', className: styles.statusMedium }
-    }
-    if (currentBac < 1.2) {
-      return { label: 'ALTO', className: styles.statusHigh }
-    }
-    if (currentBac < 2) {
-      return { label: 'MOLTO ALTO', className: styles.statusVeryHigh }
-    }
-    return { label: 'LEGGENDA', className: styles.statusLegend }
-  }
-
-  // ==========================================================================
-  // FRASE
-  // ==========================================================================
-
-  const stato = useMemo(() => getState(
-    user
-      ? calculateBAC(
-        { weightKg: user.peso_kg, heightCm: user.altezza_cm },
-        buildBACDrinksFromLogs(logs, drinks),
-        nowTs
-      )
-      : 0,
-    nowTs
-  ), [user, logs, drinks, nowTs])
-
-  const fraseCorrente = useMemo(() => {
-    const normalizedCategory = stato?.trim().toUpperCase()
-    const matchingPhrases = phrases.filter(
-      (phrase) => phrase.category?.trim().toUpperCase() === normalizedCategory
-    )
-    if (matchingPhrases.length === 0) return stato
-    const randomIndex = Math.floor(Math.random() * matchingPhrases.length)
-    return matchingPhrases[randomIndex].text || stato
-  }, [stato, phrases])
-
-  // ==========================================================================
-  // RITORNO A ZERO
-  // ==========================================================================
-
-  function getSoberCountdown(currentBac) {
-    if (currentBac <= 0) return 'Sobrio'
-    const hours = currentBac / 0.15
-    const totalMinutes = Math.ceil(hours * 60)
-    const hh = Math.floor(totalMinutes / 60)
-    const mm = totalMinutes % 60
-    if (hh <= 0) return `${mm} min`
-    return `${hh} h ${mm} min`
-  }
-
-  // ==========================================================================
-  // CARICAMENTO LOG E UTENTE
-  // ==========================================================================
-
-  const loadLogs = useCallback(async (userId, tables = sessionTables) => {
-    if (!tables) return []
-    const { data } = await supabase
-      .from(tables.drinkLogs)
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-
-    const list = data || []
-    setLogs(list)
-    return list
-  }, [sessionTables])
-
-  const loadUser = useCallback(async (userId, tables = sessionTables) => {
-    if (!tables) return null
-    const { data } = await supabase
-      .from(tables.users)
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle()
-
-    setUser(data || null)
-    return data || null
-  }, [sessionTables])
-
-  // ==========================================================================
-  // RISOLUZIONE SESSIONE ATTIVA
-  // ==========================================================================
+  // ============================================================================
+  // 1. VERIFICA SESSIONE ATTIVA E UTENTE LOGGATO
+  // ============================================================================
 
   useEffect(() => {
     let cancelled = false
 
     async function resolveActiveSession() {
-      const { data: config, error } = await supabase
-        .from(TABLES.appConfig)
-        .select('text_value')
-        .eq('key', 'active_vacation_slug')
-        .maybeSingle()
+      try {
+        const storedUserId = localStorage.getItem('user_id')
+        const storedSlug = localStorage.getItem('active_vacation_slug')
 
-      if (cancelled) return
+        if (!storedUserId) {
+          router.replace('/')
+          return
+        }
 
-      const slug = config?.text_value?.trim()
-      if (error || !slug) {
-        setSessionTables(null)
-        setVacanzaAttiva(false)
+        const { data: cfg, error: cfgErr } = await supabase
+          .from(TABLES.appConfig)
+          .select('text_value')
+          .eq('key', 'active_vacation_slug')
+          .maybeSingle()
+
+        if (cancelled) return
+
+        const activeSlug = (cfg?.text_value || '').trim()
+
+        if (cfgErr || !activeSlug) {
+          router.replace('/standby')
+          return
+        }
+
+        // Se l'utente era loggato su una vecchia sessione, torna al login
+        if (storedSlug && storedSlug !== activeSlug) {
+          localStorage.removeItem('user_id')
+          localStorage.setItem('active_vacation_slug', activeSlug)
+          router.replace('/')
+          return
+        }
+
+        const tables = getVacationTables(activeSlug)
+        setSessionTables(tables)
+
+        const [{ data: vacData }, { data: userData, error: userErr }] = await Promise.all([
+          supabase
+            .from('vacations')
+            .select('timezone')
+            .eq('slug', activeSlug)
+            .maybeSingle(),
+          supabase
+            .from(tables.users)
+            .select('*')
+            .eq('id', storedUserId)
+            .maybeSingle()
+        ])
+
+        if (cancelled) return
+
+        if (userErr || !userData) {
+          localStorage.removeItem('user_id')
+          router.replace('/')
+          return
+        }
+
+        if (vacData?.timezone) {
+          setVacationTimezone(vacData.timezone)
+        }
+
+        setUser(userData)
         setSessionResolved(true)
-        router.replace('/standby')
-        return
+      } catch (err) {
+        console.error('Errore verifica sessione Home:', err)
+        if (!cancelled) {
+          router.replace('/')
+        }
       }
-
-      const savedSlug = localStorage.getItem('active_vacation_slug')
-      if (savedSlug && savedSlug !== slug) {
-        localStorage.removeItem('user_id')
-        localStorage.removeItem('active_vacation_slug')
-        router.replace('/')
-        return
-      }
-
-      localStorage.setItem('active_vacation_slug', slug)
-
-      const { data: vacData } = await supabase
-        .from(TABLES.vacations)
-        .select('timezone')
-        .eq('slug', slug)
-        .maybeSingle()
-
-      if (cancelled) return
-
-      if (vacData?.timezone) {
-        setVacationTimezone(vacData.timezone)
-      }
-
-      const tables = getVacationTables(slug)
-      setSessionTables(tables)
-      setVacanzaAttiva(true)
-      setSessionResolved(true)
     }
 
     resolveActiveSession()
+
     return () => {
       cancelled = true
     }
   }, [router])
 
-  // ==========================================================================
-  // CARICAMENTO INIZIALE + REFRESH AL RITORNO SULL'APP
-  // ==========================================================================
+  // ============================================================================
+  // 2. CARICAMENTO DRINKS, LOG E FRASI
+  // ============================================================================
 
   useEffect(() => {
-    if (!sessionResolved || !sessionTables) return
+    if (!sessionResolved || !user || !sessionTables) return
 
-    const userId = localStorage.getItem('user_id')
-    if (!userId) {
-      router.push('/')
-      return
-    }
-
-    async function loadAll() {
+    async function loadData() {
       const [{ data: drinksData }, { data: phrasesData }] = await Promise.all([
-        supabase.from(TABLES.drinks).select('*').eq('is_active', true),
-        supabase.from(TABLES.phrases).select('*').eq('is_active', true),
+        supabase
+          .from(TABLES.drinks)
+          .select('*')
+          .eq('is_active', true)
+          .order('id', { ascending: true }),
+        supabase
+          .from(TABLES.phrases)
+          .select('*')
+          .eq('is_active', true)
       ])
 
-      setDrinks(drinksData || [])
-      setPhrases(phrasesData || [])
+      const safeDrinks = drinksData || []
+      const safePhrases = phrasesData || []
 
-      const fetchedUser = await loadUser(userId, sessionTables)
-      if (!fetchedUser) {
-        localStorage.removeItem('user_id')
-        router.replace('/')
-        return
+      setDrinks(safeDrinks)
+      setPhrases(safePhrases)
+
+      await refreshLogsAndBac(user, safeDrinks, safePhrases, sessionTables)
+    }
+
+    loadData()
+  }, [sessionResolved, user, sessionTables])
+
+  // ============================================================================
+  // 3. AGGIORNAMENTO PERIODICO BAC (OGNI 30 SECONDI)
+  // ============================================================================
+
+  useEffect(() => {
+    if (!user || drinks.length === 0) return
+
+    const interval = setInterval(() => {
+      recalculateBac(user, logs, drinks, phrases)
+    }, 30000)
+
+    return () => clearInterval(interval)
+  }, [user, logs, drinks, phrases])
+
+  // ============================================================================
+  // FUNZIONI DI CALCOLO BAC E GIORNATA 08:00 -> 08:00
+  // ============================================================================
+
+  function getAlcoholDayStart(referenceDate = new Date()) {
+    const start = new Date(referenceDate)
+    start.setHours(8, 0, 0, 0)
+    if (referenceDate.getHours() < 8) {
+      start.setDate(start.getDate() - 1)
+    }
+    return start
+  }
+
+  function getWidmarkFactor(userObj) {
+    const weight = Number(userObj?.peso_kg) || 70
+    const height = Number(userObj?.altezza_cm) || 175
+    const bmi = weight / Math.pow(height / 100, 2)
+    return Math.max(0.55, Math.min(0.75, 0.78 - 0.004 * bmi))
+  }
+
+  function gramsOfAlcohol(drink) {
+    return Number(drink.volume_ml) * (Number(drink.perc_alc) / 100) * 0.789
+  }
+
+  function getBacCategory(bacValue) {
+    if (bacValue < 0.05) return 'sober'
+    if (bacValue < 0.5) return 'tipsy'
+    if (bacValue < 1.0) return 'drunk'
+    if (bacValue < 1.5) return 'wasted'
+    return 'legend'
+  }
+
+  function formatSoberTime(bacValue) {
+    if (bacValue <= 0.01) {
+      return 'Completamente sobrio'
+    }
+    const eliminationRate = 0.15 // g/L all'ora
+    const hoursToSober = bacValue / eliminationRate
+    const totalMinutes = Math.round(hoursToSober * 60)
+    const hours = Math.floor(totalMinutes / 60)
+    const minutes = totalMinutes % 60
+
+    if (hours === 0) {
+      return `Sobrio tra circa ${minutes} min`
+    }
+    if (minutes === 0) {
+      return `Sobrio tra circa ${hours} h`
+    }
+    return `Sobrio tra circa ${hours} h ${minutes} min`
+  }
+
+  function recalculateBac(currentUser, currentLogs, currentDrinks, currentPhrases) {
+    const now = Date.now()
+    const dayStart = getAlcoholDayStart(new Date(now))
+
+    // Consideriamo le bevute delle ultime 24 ore per calcolare l'alcolemia attuale
+    const recentLogs = currentLogs
+      .filter((l) => new Date(l.created_at).getTime() >= dayStart.getTime() - 12 * 3600 * 1000)
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+
+    const weight = Number(currentUser.peso_kg) || 70
+    const r = getWidmarkFactor(currentUser)
+    const beta = 0.15 // smaltimento g/L per ora
+
+    let currentBac = 0
+    let lastTime = null
+
+    for (const log of recentLogs) {
+      const logTime = new Date(log.created_at).getTime()
+      if (logTime > now) continue
+
+      const drink = currentDrinks.find((d) => String(d.id) === String(log.drink_id))
+      if (!drink) continue
+
+      if (lastTime !== null) {
+        const elapsedHours = Math.max(0, (logTime - lastTime) / (1000 * 60 * 60))
+        currentBac = Math.max(0, currentBac - beta * elapsedHours)
       }
 
-      await loadLogs(userId, sessionTables)
-      setNowTs(Date.now())
+      const grams = gramsOfAlcohol(drink)
+      currentBac += grams / (weight * r)
+      lastTime = logTime
     }
 
-    loadAll()
+    if (lastTime !== null) {
+      const elapsedSinceLast = Math.max(0, (now - lastTime) / (1000 * 60 * 60))
+      currentBac = Math.max(0, currentBac - beta * elapsedSinceLast)
+    }
 
-    function handleVisibilityChange() {
-      if (document.visibilityState === 'visible') {
-        setNowTs(Date.now())
-        loadLogs(userId, sessionTables)
+    const roundedBac = Math.round(currentBac * 100) / 100
+    setBac(roundedBac)
+    setSoberText(formatSoberTime(roundedBac))
+
+    const cat = getBacCategory(roundedBac)
+    if (cat !== currentCategory) {
+      setCurrentCategory(cat)
+      const matching = currentPhrases.filter((p) => p.category === cat)
+      if (matching.length > 0) {
+        const randomPhrase = matching[Math.floor(Math.random() * matching.length)].text
+        setCurrentPhrase(randomPhrase)
+      } else {
+        setCurrentPhrase('')
       }
     }
 
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
-    }
-  }, [router, sessionResolved, sessionTables, loadLogs, loadUser])
+    return roundedBac
+  }
 
-  // ==========================================================================
-  // DATI DERIVATI
-  // ==========================================================================
+  // ============================================================================
+  // AGGIORNAMENTO PICCO GIORNALIERO SU SUPABASE
+  // ============================================================================
 
-  const bacDrinks = buildBACDrinksFromLogs(logs, drinks)
+  async function syncDailyPeak(currentUser, currentLogs, currentDrinks, tables) {
+    if (!currentUser || !tables) return
 
-  const bac = user
-    ? calculateBAC(
-      { weightKg: user.peso_kg, heightCm: user.altezza_cm },
-      bacDrinks,
-      nowTs
-    )
-    : 0
+    const now = new Date()
+    const dayStart = getAlcoholDayStart(now)
+    const nextDayStart = new Date(dayStart)
+    nextDayStart.setDate(nextDayStart.getDate() + 1)
 
-  const bacVisualState = getBACVisualState(bac)
-  const soberText = getSoberCountdown(bac)
+    const dayLogs = currentLogs
+      .filter((l) => {
+        const t = new Date(l.created_at).getTime()
+        return t >= dayStart.getTime() && t < nextDayStart.getTime()
+      })
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
 
-  const BAC_SCALE_MAX = 3
-  const bacMarkerPosition = Math.min(100, Math.max(0, (bac / BAC_SCALE_MAX) * 100))
+    const weight = Number(currentUser.peso_kg) || 70
+    const r = getWidmarkFactor(currentUser)
+    const beta = 0.15
 
-  const displayedLogs = useMemo(() => logs.slice(0, 10), [logs])
+    let runningBac = 0
+    let lastTime = null
+    let maxPeak = 0
+    let maxPeakTime = null
 
-  // ==========================================================================
-  // RICALCOLO PICCO GIORNALIERO (GESTISCE ANCHE DRINK RETROATTIVI E ANNULLA)
-  // ==========================================================================
+    for (const log of dayLogs) {
+      const logTime = new Date(log.created_at).getTime()
+      const drink = currentDrinks.find((d) => String(d.id) === String(log.drink_id))
+      if (!drink) continue
 
-  async function recalculateDailyBacPeak(userId, updatedLogs, referenceDate = new Date()) {
-    if (!sessionTables || !user) return
-
-    const { start: dayStartDate, end: dayEndDate } = getDayBoundsInTimezone(
-      referenceDate,
-      vacationTimezone
-    )
-    const dayStartMs = dayStartDate.getTime()
-    const dayEndMs = dayEndDate.getTime()
-    const dayStartIso = dayStartDate.toISOString()
-
-    const allBacDrinks = buildBACDrinksFromLogs(updatedLogs, drinks)
-
-    // Calcola il picco massimo raggiunto in ogni istante rilevante della giornata
-    // (subito dopo ogni bevuta della giornata + istante attuale se ricade nella stessa giornata)
-    const candidateTimestamps = []
-
-    for (const d of allBacDrinks) {
-      if (d.timestamp >= dayStartMs && d.timestamp < dayEndMs) {
-        candidateTimestamps.push(d.timestamp)
+      if (lastTime !== null) {
+        const elapsedHours = Math.max(0, (logTime - lastTime) / (1000 * 60 * 60))
+        runningBac = Math.max(0, runningBac - beta * elapsedHours)
       }
-    }
 
-    const nowMs = Date.now()
-    if (nowMs >= dayStartMs && nowMs < dayEndMs) {
-      candidateTimestamps.push(nowMs)
-    }
+      runningBac += gramsOfAlcohol(drink) / (weight * r)
+      lastTime = logTime
 
-    let maxPeakBac = 0
-    let maxPeakTimeMs = dayStartMs
-
-    const userSpecs = { weightKg: user.peso_kg, heightCm: user.altezza_cm }
-
-    for (const ts of candidateTimestamps) {
-      const val = calculateBAC(userSpecs, allBacDrinks, ts)
-      if (val >= maxPeakBac) {
-        maxPeakBac = val
-        maxPeakTimeMs = ts
+      if (runningBac > maxPeak) {
+        maxPeak = runningBac
+        maxPeakTime = new Date(logTime).toISOString()
       }
     }
 
     const { data: existingPeak } = await supabase
-      .from(sessionTables.dailyBacPeaks)
-      .select('*')
-      .eq('user_id', userId)
-      .eq('day_start', dayStartIso)
+      .from(tables.dailyBacPeaks)
+      .select('id')
+      .eq('user_id', currentUser.id)
+      .eq('day_start', dayStart.toISOString())
       .maybeSingle()
 
-    if (maxPeakBac <= 0) {
-      if (existingPeak) {
+    if (maxPeak <= 0) {
+      if (existingPeak?.id) {
         await supabase
-          .from(sessionTables.dailyBacPeaks)
+          .from(tables.dailyBacPeaks)
           .delete()
           .eq('id', existingPeak.id)
       }
       return
     }
 
-    if (!existingPeak) {
-      await supabase.from(sessionTables.dailyBacPeaks).insert({
-        user_id: userId,
-        day_start: dayStartIso,
-        peak_bac: maxPeakBac,
-        peak_time: new Date(maxPeakTimeMs).toISOString(),
-      })
-    } else {
+    const roundedPeak = Math.round(maxPeak * 100) / 100
+
+    if (existingPeak?.id) {
       await supabase
-        .from(sessionTables.dailyBacPeaks)
+        .from(tables.dailyBacPeaks)
         .update({
-          peak_bac: maxPeakBac,
-          peak_time: new Date(maxPeakTimeMs).toISOString(),
+          peak_bac: roundedPeak,
+          peak_time: maxPeakTime
         })
         .eq('id', existingPeak.id)
-    }
-  }
-
-  // ==========================================================================
-  // INSERIMENTO BEVUTA (CON PROTEZIONE DOPPIO TAP E ORARIO RETROATTIVO)
-  // ==========================================================================
-
-  async function handleDrinkClick(drink) {
-    if (!sessionTables || isSavingDrink) return
-
-    const userId = localStorage.getItem('user_id')
-    if (!userId) return
-
-    setIsSavingDrink(true)
-
-    try {
-      const drinkTimestamp = new Date(Date.now() - hoursAgo * 3600000)
-
-      const insertPayload = {
-        user_id: userId,
-        drink_id: drink.id,
-      }
-
-      if (hoursAgo > 0) {
-        insertPayload.created_at = drinkTimestamp.toISOString()
-      }
-
-      const { error } = await supabase
-        .from(sessionTables.drinkLogs)
-        .insert(insertPayload)
-
-      if (error) {
-        showToast('Errore salvataggio, riprova')
-        return
-      }
-
-      if (navigator.vibrate) {
-        navigator.vibrate(35)
-      }
-
-      const labelTime = hoursAgo > 0 ? ` (${hoursAgo}h fa)` : ''
-      showToast(`${drink.name} aggiunta${labelTime} ✓`)
-      setHoursAgo(0)
-
-      const updatedLogs = await loadLogs(userId, sessionTables)
-      setNowTs(Date.now())
-      await recalculateDailyBacPeak(userId, updatedLogs, drinkTimestamp)
-    } finally {
-      setIsSavingDrink(false)
-    }
-  }
-
-  // ==========================================================================
-  // ANNULLA ULTIMA BEVUTA (CON RICALCOLO PICCO BAC)
-  // ==========================================================================
-
-  async function handleUndo() {
-    if (!sessionTables || logs.length === 0 || isSavingDrink) return
-
-    setIsSavingDrink(true)
-
-    try {
-      const deletedLog = logs[0]
-      const deletedDate = new Date(deletedLog.created_at)
-
+    } else {
       await supabase
-        .from(sessionTables.drinkLogs)
-        .delete()
-        .eq('id', deletedLog.id)
-
-      const userId = localStorage.getItem('user_id')
-      const updatedLogs = await loadLogs(userId, sessionTables)
-      setNowTs(Date.now())
-      await recalculateDailyBacPeak(userId, updatedLogs, deletedDate)
-      showToast('Ultima bevuta annullata')
-    } finally {
-      setIsSavingDrink(false)
+        .from(tables.dailyBacPeaks)
+        .insert({
+          user_id: currentUser.id,
+          day_start: dayStart.toISOString(),
+          peak_bac: roundedPeak,
+          peak_time: maxPeakTime
+        })
     }
   }
 
-  // ==========================================================================
-  // CAMBIO UTENTE
-  // ==========================================================================
+  // ============================================================================
+  // RICARICA LOG DA SUPABASE
+  // ============================================================================
 
-  function handleSwitchUser() {
-    const confirmed = window.confirm(
-      'Non cambiare utente se non necessario.\n\nSei sicuro di voler continuare?'
-    )
-    if (!confirmed) return
+  async function refreshLogsAndBac(currentUser, currentDrinks, currentPhrases, tables) {
+    const { data: userLogs, error } = await supabase
+      .from(tables.drinkLogs)
+      .select('*')
+      .eq('user_id', currentUser.id)
+      .order('created_at', { ascending: false })
 
+    if (error) {
+      console.error('Errore caricamento drink_logs:', error)
+      return []
+    }
+
+    const safeLogs = userLogs || []
+    setLogs(safeLogs)
+    recalculateBac(currentUser, safeLogs, currentDrinks, currentPhrases)
+    return safeLogs
+  }
+
+  // ============================================================================
+  // REGISTRAZIONE NUOVA BEVUTA (ANCHE CON RITARDO IN ORE)
+  // ============================================================================
+
+  async function handleLogDrink(drink) {
+    if (!user || !sessionTables || isSaving) return
+
+    setIsSaving(true)
+
+    const drinkTimestamp = new Date(Date.now() - delayHours * 60 * 60 * 1000).toISOString()
+
+    const { error } = await supabase
+      .from(sessionTables.drinkLogs)
+      .insert({
+        user_id: user.id,
+        drink_id: drink.id,
+        created_at: drinkTimestamp
+      })
+
+    if (error) {
+      console.error('Errore inserimento drink:', error)
+      setIsSaving(false)
+      return
+    }
+
+    const updatedLogs = await refreshLogsAndBac(user, drinks, phrases, sessionTables)
+    await syncDailyPeak(user, updatedLogs, drinks, sessionTables)
+
+    setIsSaving(false)
+    setActiveDrinkType(null)
+    setDelayHours(0)
+  }
+
+  // ============================================================================
+  // ANNULLA ULTIMA BEVUTA DI OGGI
+  // ============================================================================
+
+  async function handleUndoLastDrink(lastLog) {
+    if (!lastLog || !user || !sessionTables || isSaving) return
+
+    setIsSaving(true)
+
+    const { error } = await supabase
+      .from(sessionTables.drinkLogs)
+      .delete()
+      .eq('id', lastLog.id)
+
+    if (error) {
+      console.error('Errore eliminazione drink:', error)
+      setIsSaving(false)
+      return
+    }
+
+    const updatedLogs = await refreshLogsAndBac(user, drinks, phrases, sessionTables)
+    await syncDailyPeak(user, updatedLogs, drinks, sessionTables)
+
+    setIsSaving(false)
+  }
+
+  // ============================================================================
+  // CAMBIA PROFILO
+  // ============================================================================
+
+  function handleSwitchProfile() {
     localStorage.removeItem('user_id')
-    localStorage.removeItem('active_vacation_slug')
-    setMenuOpen(false)
     router.push('/')
   }
 
-  // ==========================================================================
-  // ATTESA SESSIONE
-  // ==========================================================================
+  // ============================================================================
+  // DATI DERIVATI PER LA UI
+  // ============================================================================
 
-  if (!sessionResolved || !sessionTables) {
-    return null
+  if (!sessionResolved || !user) {
+    return (
+      <main
+        style={{
+          minHeight: '100vh',
+          backgroundColor: '#000',
+          color: '#888',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: '0.95rem'
+        }}
+      >
+        Caricamento...
+      </main>
+    )
   }
 
-  // ==========================================================================
-  // INTERFACCIA
-  // ==========================================================================
+  const dayStart = getAlcoholDayStart(new Date())
+  const todayLogs = logs.filter(
+    (l) => new Date(l.created_at).getTime() >= dayStart.getTime()
+  )
+  const lastTodayLog = todayLogs[0] || null
+  const lastTodayDrink = lastTodayLog
+    ? drinks.find((d) => String(d.id) === String(lastTodayLog.drink_id))
+    : null
+
+  // Bevande preferite dell'utente (più bevute in questa vacanza)
+  const myDrinks = (() => {
+    const counts = {}
+    for (const l of logs) {
+      counts[l.drink_id] = (counts[l.drink_id] || 0) + 1
+    }
+    return drinks
+      .filter((d) => counts[d.id] > 0)
+      .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0))
+  })()
+
+  const displayedDrinks =
+    activeDrinkType === 'mine'
+      ? myDrinks
+      : activeDrinkType
+        ? drinks.filter((d) => d.category === activeDrinkType)
+        : []
+
+  function formatHourMinute(isoString) {
+    return new Date(isoString).toLocaleTimeString('it-IT', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: vacationTimezone
+    })
+  }
 
   return (
-    <main className={styles.page} style={{ paddingBottom: '82px' }}>
-      {/* TOAST FEEDBACK */}
-      {toastMessage && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '16px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 100,
-            backgroundColor: '#1f1f1f',
-            color: '#fff',
-            border: '1px solid #3a3a3a',
-            borderRadius: '999px',
-            padding: '0.5rem 1rem',
-            fontSize: '0.85rem',
-            fontWeight: 600,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {toastMessage}
-        </div>
-      )}
-
-      {/* ================================================================
-          HEADER
-          ================================================================ */}
-      <header className={styles.header}>
-        <button
-          className={styles.menuButton}
-          onClick={() => setMenuOpen((prev) => !prev)}
-          aria-label="Apri menu"
-        >
-          ☰
-        </button>
-
-        {menuOpen && (
-          <div className={styles.menuDropdown}>
-            <div className={styles.menuNickname}>
-              {user ? user.nickname : 'Utente'}
-            </div>
-
-            <div className={styles.menuWarning}>
-              Non cambiare utente se non necessario
-            </div>
-
-            <button onClick={handleSwitchUser}>
-              Cambia utente
-            </button>
-
-            <button onClick={() => router.push('/vacanze')}>
-              Vecchie vacanze
-            </button>
-
-            <button onClick={() => router.push('/admin')}>
-              Admin
-            </button>
-          </div>
-        )}
-      </header>
-
-      {/* ================================================================
-          FRASE
-          ================================================================ */}
-      <section className={styles.phraseSection}>
-        <h1 className={styles.phrase}>{fraseCorrente}</h1>
-        <div className={styles.phraseAccent} />
-      </section>
-
-      {/* ================================================================
-          BAC
-          ================================================================ */}
-      <section className={styles.bacCard}>
-        <div className={styles.bacHeader}>
-          <div>
-            <div className={styles.bacLabel}>BAC ATTUALE</div>
-            <div className={styles.bacValue}>{bac.toFixed(2)}</div>
-            <div className={`${styles.bacStatus} ${bacVisualState.className}`}>
-              <span className={styles.statusDot} />
-              {bacVisualState.label}
-            </div>
-          </div>
-
-          <div className={styles.soberBox}>
-            <span className={styles.soberIcon}>◷</span>
-            <div>
-              <div className={styles.soberLabel}>Ritorno a zero tra</div>
-              <div className={styles.soberValue}>{soberText}</div>
-            </div>
-          </div>
-        </div>
-
-        <div className={styles.scaleWrapper}>
-          <div className={styles.scale}>
-            <div className={styles.scaleGradient} />
-            <div
-              className={styles.scaleMarker}
-              style={{ left: `${bacMarkerPosition}%` }}
-            />
-          </div>
-
-          <div className={styles.scaleLabels}>
-            <span>0</span>
-            <span>0,5</span>
-            <span>1,0</span>
-            <span>1,5</span>
-            <span>2,0</span>
-            <span>2,5</span>
-            <span>3,0+</span>
-          </div>
-        </div>
-      </section>
-
-      {/* ================================================================
-          DRINK + SELETTORE ORARIO
-          ================================================================ */}
-      <section className={styles.drinksSection}>
-        <h2 className={styles.sectionTitle}>Aggiungi una bevuta</h2>
-
-        {/* SELETTORE QUANDO HAI BEVUTO */}
-        <div
+    <main
+      style={{
+        minHeight: '100vh',
+        backgroundColor: '#000',
+        color: '#fff',
+        padding: '1.25rem 1rem 5.5rem',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", Arial, sans-serif'
+      }}
+    >
+      <div style={{ maxWidth: '480px', margin: '0 auto' }}>
+        {/* HEADER */}
+        <header
           style={{
             display: 'flex',
-            gap: '0.4rem',
-            overflowX: 'auto',
-            marginBottom: '0.85rem',
-            paddingBottom: '2px',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '1rem'
           }}
         >
-          {HOURS_AGO_OPTIONS.map((opt) => {
-            const active = hoursAgo === opt.value
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setHoursAgo(opt.value)}
+          <div>
+            <div style={{ fontSize: '0.75rem', color: '#888', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+              Ciao
+            </div>
+            <h1 style={{ margin: 0, fontSize: '1.6rem', fontWeight: 800 }}>
+              {user.nickname}
+            </h1>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button
+              type="button"
+              onClick={() => router.push('/vacanze')}
+              style={{
+                backgroundColor: '#141416',
+                color: '#ccc',
+                border: '1px solid #28282c',
+                borderRadius: '10px',
+                padding: '0.5rem 0.75rem',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              Archivio
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSwitchProfile}
+              style={{
+                backgroundColor: '#141416',
+                color: '#ccc',
+                border: '1px solid #28282c',
+                borderRadius: '10px',
+                padding: '0.5rem 0.75rem',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              Cambia
+            </button>
+          </div>
+        </header>
+
+        {/* TACHIMETRO BAC */}
+        <section
+          style={{
+            backgroundColor: '#0d0d0f',
+            border: '1px solid #1f1f23',
+            borderRadius: '20px',
+            padding: '1.25rem 1rem 1.5rem',
+            marginBottom: '1rem'
+          }}
+        >
+          <BacGauge bac={bac} soberText={soberText} />
+
+          {currentPhrase && (
+            <p
+              style={{
+                margin: '1rem 0 0',
+                textAlign: 'center',
+                fontSize: '0.9rem',
+                color: '#bbb',
+                fontStyle: 'italic'
+              }}
+            >
+              “{currentPhrase}”
+            </p>
+          )}
+        </section>
+
+        {/* PULSANTIERA CATEGORIE */}
+        <section style={{ marginBottom: '1.25rem' }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, 1fr)',
+              gap: '0.55rem'
+            }}
+          >
+            {[
+              { id: 'beer', label: 'Birra', emoji: '🍺' },
+              { id: 'cocktail', label: 'Drink', emoji: '🍸' },
+              { id: 'shot', label: 'Shot', emoji: '🥃' },
+              { id: 'mine', label: 'I miei', emoji: '⭐' }
+            ].map((btn) => {
+              const isSelected = activeDrinkType === btn.id
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => {
+                    if (isSelected) {
+                      setActiveDrinkType(null)
+                    } else {
+                      setActiveDrinkType(btn.id)
+                      setDelayHours(0)
+                    }
+                  }}
+                  style={{
+                    backgroundColor: isSelected ? '#ffffff' : '#121215',
+                    color: isSelected ? '#000000' : '#ffffff',
+                    border: isSelected ? '1px solid #ffffff' : '1px solid #26262a',
+                    borderRadius: '14px',
+                    padding: '0.85rem 0.4rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    fontSize: '0.82rem'
+                  }}
+                >
+                  <span style={{ fontSize: '1.45rem', lineHeight: 1 }}>{btn.emoji}</span>
+                  <span>{btn.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+
+        {/* PANNELLO SELEZIONE DRINK + ORARIO (RITARDO) */}
+        {activeDrinkType && (
+          <section
+            style={{
+              backgroundColor: '#111114',
+              border: '1px solid #2a2a2f',
+              borderRadius: '18px',
+              padding: '1rem',
+              marginBottom: '1.25rem'
+            }}
+          >
+            {/* SELETTORE ORE DI RITARDO */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                paddingBottom: '0.85rem',
+                marginBottom: '0.85rem',
+                borderBottom: '1px solid #222226'
+              }}
+            >
+              <span style={{ fontSize: '0.85rem', color: '#bbb', fontWeight: 600 }}>
+                🕒 Quando l’hai bevuto?
+              </span>
+
+              <select
+                value={delayHours}
+                onChange={(e) => setDelayHours(Number(e.target.value))}
                 style={{
-                  flex: '1 0 auto',
+                  backgroundColor: delayHours > 0 ? '#262010' : '#1a1a1e',
+                  color: delayHours > 0 ? '#FFD60A' : '#fff',
+                  border: delayHours > 0 ? '1px solid #FFD60A' : '1px solid #333',
+                  borderRadius: '10px',
                   padding: '0.45rem 0.65rem',
-                  borderRadius: '999px',
-                  border: active ? '1px solid #fff' : '1px solid #2c2c2c',
-                  backgroundColor: active ? '#fff' : '#141414',
-                  color: active ? '#000' : '#aaa',
-                  fontSize: '0.78rem',
-                  fontWeight: active ? 700 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
                 }}
               >
-                {opt.label}
-              </button>
-            )
-          })}
-        </div>
+                <option value={0}>Adesso</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((h) => (
+                  <option key={h} value={h}>
+                    {h === 1 ? '1 ora fa' : `${h} ore fa`}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div className={styles.grid}>
-          {drinks.map((drink) => (
-            <button
-              key={drink.id}
-              className={styles.drinkButton}
-              disabled={isSavingDrink}
-              style={{ opacity: isSavingDrink ? 0.6 : 1 }}
-              onClick={() => handleDrinkClick(drink)}
-            >
-              <span className={styles.drinkEmoji}>{drink.emoji}</span>
-              <span className={styles.drinkName}>{drink.name}</span>
-              <span className={styles.drinkDetails}>{drink.perc_alc}%</span>
-            </button>
-          ))}
-        </div>
+            {/* LISTA BEVANDE */}
+            {displayedDrinks.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {displayedDrinks.map((drink) => (
+                  <button
+                    key={drink.id}
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleLogDrink(drink)}
+                    style={{
+                      backgroundColor: '#18181c',
+                      color: '#fff',
+                      border: '1px solid #28282e',
+                      borderRadius: '12px',
+                      padding: '0.75rem 0.9rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      cursor: isSaving ? 'not-allowed' : 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                      <span style={{ fontSize: '1.35rem' }}>{drink.emoji}</span>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{drink.name}</div>
+                        <div style={{ fontSize: '0.78rem', color: '#888' }}>
+                          {drink.volume_ml} ml · {drink.perc_alc}%
+                        </div>
+                      </div>
+                    </div>
 
-        <button
-          className={styles.undoButton}
-          disabled={isSavingDrink || logs.length === 0}
-          style={{ opacity: isSavingDrink || logs.length === 0 ? 0.5 : 1 }}
-          onClick={handleUndo}
-        >
-          ↶
-          <span>Annulla ultima bevuta</span>
-        </button>
-      </section>
-
-      {/* ================================================================
-          ULTIME BEVUTE
-          ================================================================ */}
-      <section className={styles.logsSection}>
-        <h2 className={styles.sectionTitle}>Ultime bevute</h2>
-
-        <div className={styles.logsList}>
-          {displayedLogs.map((log) => {
-            const drink = drinks.find((d) => String(d.id) === String(log.drink_id))
-            return (
-              <div key={log.id} className={styles.logRow}>
-                <div className={styles.logDrink}>
-                  <span className={styles.logEmoji}>{drink?.emoji}</span>
-                  <span>{drink?.name}</span>
-                </div>
-
-                <span className={styles.logTime}>
-                  {new Date(log.created_at).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
+                    <span
+                      style={{
+                        fontSize: '0.82rem',
+                        fontWeight: 700,
+                        color: '#0A84FF'
+                      }}
+                    >
+                      + Aggiungi
+                    </span>
+                  </button>
+                ))}
               </div>
-            )
-          })}
+            ) : (
+              <div style={{ textAlign: 'center', color: '#777', fontSize: '0.88rem', padding: '1rem 0' }}>
+                Nessuna bevanda trovata in questa categoria.
+              </div>
+            )}
+          </section>
+        )}
 
-          {displayedLogs.length === 0 && (
-            <div className={styles.emptyLogs}>Nessuna bevuta registrata</div>
-          )}
-        </div>
-      </section>
+        {/* ULTIMA BEVUTA DI OGGI */}
+        {lastTodayLog && (
+          <section
+            style={{
+              backgroundColor: '#0e0e11',
+              border: '1px solid #202024',
+              borderRadius: '14px',
+              padding: '0.85rem 1rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <span style={{ fontSize: '1.3rem' }}>{lastTodayDrink?.emoji || '🍹'}</span>
+              <div>
+                <div style={{ fontSize: '0.75rem', color: '#888' }}>
+                  Ultima bevuta · {formatHourMinute(lastTodayLog.created_at)}
+                </div>
+                <div style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+                  {lastTodayDrink?.name || 'Bevuta'}
+                </div>
+              </div>
+            </div>
 
-      {/* ================================================================
-          BARRA DI NAVIGAZIONE INFERIORE
-          ================================================================ */}
-      <BottomNav showVacanza={vacanzaAttiva} />
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleUndoLastDrink(lastTodayLog)}
+              style={{
+                backgroundColor: '#241414',
+                color: '#ff6b6b',
+                border: '1px solid #442222',
+                borderRadius: '8px',
+                padding: '0.4rem 0.65rem',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              Annulla
+            </button>
+          </section>
+        )}
+      </div>
+
+      {/* BARRA DI NAVIGAZIONE IN BASSO */}
+      <BottomNav showVacanza={true} />
     </main>
   )
 }

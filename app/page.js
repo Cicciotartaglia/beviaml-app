@@ -24,41 +24,51 @@ export default function LoginPage() {
     let active = true;
 
     async function loadSessionAndUsers() {
-      const { data: cfg, error: cfgErr } = await supabase
-        .from(TABLES.appConfig)
-        .select('text_value')
-        .eq('key', 'active_vacation_slug')
-        .maybeSingle();
+      try {
+        const { data: cfg, error: cfgErr } = await supabase
+          .from(TABLES.appConfig)
+          .select('text_value')
+          .eq('key', 'active_vacation_slug')
+          .maybeSingle();
 
-      if (!active) return;
+        if (!active) return;
 
-      const slug = (cfg?.text_value || '').trim();
-      if (cfgErr || !slug) {
-        router.replace('/standby');
-        return;
+        const slug = (cfg?.text_value || '').trim();
+        if (cfgErr || !slug) {
+          router.replace('/standby');
+          return;
+        }
+
+        const tables = getVacationTables(slug);
+        setVacationSlug(slug);
+        setSessionTables(tables);
+
+        const [{ data: vacData }, { data: usersData }] = await Promise.all([
+          supabase
+            .from('vacations')
+            .select('title')
+            .eq('slug', slug)
+            .maybeSingle(),
+          supabase
+            .from(tables.users)
+            .select('id, nickname')
+            .order('nickname', { ascending: true }),
+        ]);
+
+        if (!active) return;
+
+        if (vacData?.title) setVacationName(vacData.title);
+        setExistingUsers(usersData || []);
+      } catch (err) {
+        console.error('Errore caricamento sessione e utenti:', err);
+        if (active) {
+          setErrorMsg('Errore nel caricamento della sessione. Ricarica la pagina.');
+        }
+      } finally {
+        if (active) {
+          setSessionLoading(false);
+        }
       }
-
-      const tables = getVacationTables(slug);
-      setVacationSlug(slug);
-      setSessionTables(tables);
-
-      const [{ data: vacData }, { data: usersData }] = await Promise.all([
-        supabase
-          .from(TABLES.vacations)
-          .select('name')
-          .eq('slug', slug)
-          .maybeSingle(),
-        supabase
-          .from(tables.users)
-          .select('id, nickname')
-          .order('nickname', { ascending: true }),
-      ]);
-
-      if (!active) return;
-
-      if (vacData?.name) setVacationName(vacData.name);
-      setExistingUsers(usersData || []);
-      setSessionLoading(false);
     }
 
     loadSessionAndUsers();
