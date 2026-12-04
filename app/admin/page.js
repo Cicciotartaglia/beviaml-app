@@ -17,6 +17,9 @@ export default function AdminPage() {
     const [safeMode, setSafeMode] = useState(false)
     const [savingSafeMode, setSavingSafeMode] = useState(false)
 
+    const [showVacationPage, setShowVacationPage] = useState(true)
+    const [savingVacationToggle, setSavingVacationToggle] = useState(false)
+
     // Sessioni
     const [vacations, setVacations] = useState([])
     const [activeVacationSlug, setActiveVacationSlug] = useState('')
@@ -42,7 +45,7 @@ export default function AdminPage() {
             supabase
                 .from(TABLES.appConfig)
                 .select('key, value, text_value')
-                .in('key', ['active_vacation_slug', 'safe_mode']),
+                .in('key', ['active_vacation_slug', 'safe_mode', 'show_vacation_page']),
             supabase
                 .from('vacations')
                 .select('*')
@@ -51,9 +54,20 @@ export default function AdminPage() {
 
         const slugRow = cfgRows?.find((r) => r.key === 'active_vacation_slug')
         const safeRow = cfgRows?.find((r) => r.key === 'safe_mode')
+        const vacToggleRow = cfgRows?.find((r) => r.key === 'show_vacation_page')
 
         setActiveVacationSlug(slugRow?.text_value || '')
         setSafeMode(Boolean(safeRow?.value))
+
+        if (vacToggleRow === undefined || vacToggleRow === null) {
+            setShowVacationPage(true)
+        } else if (typeof vacToggleRow.value === 'boolean') {
+            setShowVacationPage(vacToggleRow.value)
+        } else if (vacToggleRow.text_value === 'false') {
+            setShowVacationPage(false)
+        } else {
+            setShowVacationPage(Boolean(vacToggleRow.value ?? true))
+        }
 
         if (vacError) {
             console.error('Errore caricamento vacations:', vacError)
@@ -123,6 +137,46 @@ export default function AdminPage() {
             nextValue
                 ? 'Filtro trucezze attivo: contenuti spinti nascosti.'
                 : 'Filtro trucezze disattivato: modalità amici attiva.'
+        )
+    }
+
+    // ==========================================================================
+    // SWITCH VISUALIZZAZIONE PAGINA VACANZA
+    // ==========================================================================
+
+    async function toggleVacationPage() {
+        if (savingVacationToggle) return
+        setSavingVacationToggle(true)
+        setMessage('')
+        setIsError(false)
+
+        const nextValue = !showVacationPage
+
+        const { error } = await supabase
+            .from(TABLES.appConfig)
+            .upsert(
+                {
+                    key: 'show_vacation_page',
+                    value: nextValue
+                },
+                { onConflict: 'key' }
+            )
+
+        setSavingVacationToggle(false)
+
+        if (error) {
+            console.error('Errore aggiornamento show_vacation_page:', error)
+            setIsError(true)
+            setMessage('Errore durante il salvataggio visibilità pagina Vacanza.')
+            return
+        }
+
+        setShowVacationPage(nextValue)
+        setIsError(false)
+        setMessage(
+            nextValue
+                ? 'Pagina Vacanza attivata e visibile.'
+                : 'Pagina Vacanza disattivata e nascosta.'
         )
     }
 
@@ -265,6 +319,44 @@ export default function AdminPage() {
         outline: 'none',
         boxSizing: 'border-box',
         fontFamily: fontStack
+    }
+
+    function renderSwitch(checked, disabled, onClick, label) {
+        return (
+            <button
+                type="button"
+                role="switch"
+                aria-checked={checked}
+                aria-label={label}
+                disabled={disabled}
+                onClick={onClick}
+                style={{
+                    flexShrink: 0,
+                    width: '51px',
+                    height: '31px',
+                    borderRadius: '999px',
+                    border: 'none',
+                    padding: '2px',
+                    backgroundColor: checked ? '#30D158' : '#39393D',
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    transition: 'background-color 0.22s ease',
+                    display: 'flex',
+                    alignItems: 'center'
+                }}
+            >
+                <span
+                    style={{
+                        width: '27px',
+                        height: '27px',
+                        borderRadius: '50%',
+                        backgroundColor: '#FFFFFF',
+                        boxShadow: '0 2px 4px rgba(0, 0, 0, 0.35)',
+                        transform: checked ? 'translateX(20px)' : 'translateX(0px)',
+                        transition: 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)'
+                    }}
+                />
+            </button>
+        )
     }
 
     // ==========================================================================
@@ -499,9 +591,40 @@ export default function AdminPage() {
                     </div>
                 )}
 
-                {/* 1. CONTENUTI & FILTRO */}
-                <div style={sectionTitleStyle}>Contenuti</div>
+                {/* 1. CONTENUTI & VISIBILITÀ */}
+                <div style={sectionTitleStyle}>Contenuti e visibilità</div>
                 <section style={groupedCardStyle}>
+                    {/* PAGINA VACANZA ON/OFF */}
+                    <div
+                        style={{
+                            padding: '14px 16px',
+                            borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '14px'
+                        }}
+                    >
+                        <div>
+                            <div style={{ fontSize: '16px', fontWeight: 500, color: '#FFFFFF' }}>
+                                Pagina Vacanza
+                            </div>
+                            <div style={{ fontSize: '13px', color: '#8E8E93', marginTop: '2px', lineHeight: 1.35 }}>
+                                {showVacationPage
+                                    ? 'Attiva · Visibile nella navigazione'
+                                    : 'Disattivata · Nascosta agli utenti'}
+                            </div>
+                        </div>
+
+                        {renderSwitch(
+                            showVacationPage,
+                            savingVacationToggle,
+                            toggleVacationPage,
+                            'Attiva o disattiva pagina Vacanza'
+                        )}
+                    </div>
+
+                    {/* FILTRO TRUCEZZE */}
                     <div
                         style={{
                             padding: '14px 16px',
@@ -522,38 +645,12 @@ export default function AdminPage() {
                             </div>
                         </div>
 
-                        <button
-                            type="button"
-                            role="switch"
-                            aria-checked={safeMode}
-                            disabled={savingSafeMode}
-                            onClick={toggleSafeMode}
-                            style={{
-                                flexShrink: 0,
-                                width: '51px',
-                                height: '31px',
-                                borderRadius: '999px',
-                                border: 'none',
-                                padding: '2px',
-                                backgroundColor: safeMode ? '#30D158' : '#39393D',
-                                cursor: savingSafeMode ? 'not-allowed' : 'pointer',
-                                transition: 'background-color 0.22s ease',
-                                display: 'flex',
-                                alignItems: 'center'
-                            }}
-                        >
-                            <span
-                                style={{
-                                    width: '27px',
-                                    height: '27px',
-                                    borderRadius: '50%',
-                                    backgroundColor: '#FFFFFF',
-                                    boxShadow: '0 2px 4px rgba(0, 0, 0, 0.35)',
-                                    transform: safeMode ? 'translateX(20px)' : 'translateX(0px)',
-                                    transition: 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)'
-                                }}
-                            />
-                        </button>
+                        {renderSwitch(
+                            safeMode,
+                            savingSafeMode,
+                            toggleSafeMode,
+                            'Attiva o disattiva filtro trucezze'
+                        )}
                     </div>
                 </section>
 
